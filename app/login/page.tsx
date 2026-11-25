@@ -21,7 +21,8 @@ function LoginForm() {
   const router = useRouter();
   const callbackError = useSearchParams().get('error');
   const visibleError = error || (!dismissCallbackError && (callbackError === 'missing_code'
-    ? 'Sign-in link is missing or expired. Please sign in again.' : callbackError?.slice(0, 300)));
+    || callbackError === 'invalid_link' ? 'Sign-in link is missing or expired. Please sign in again.'
+    : callbackError === 'unavailable' ? 'Sign-in is temporarily unavailable. Please try again.' : callbackError?.slice(0, 300)));
 
   const handleGoogleLogin = async () => {
     setLoading(true);
@@ -64,7 +65,7 @@ function LoginForm() {
           router.push('/dashboard');
           router.refresh();
         } else {
-          setMessage('Confirmation email sent! Please check your inbox.');
+              setMessage('Check your inbox for an account confirmation link.');
         }
       } else {
         const { error } = await supabase.auth.signInWithPassword({
@@ -142,10 +143,12 @@ function LoginForm() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-300 mb-1">
+            <label htmlFor="email" className="block text-sm font-medium text-gray-300 mb-1">
               Email address
             </label>
             <input
+              id="email"
+              autoComplete="email"
               type="email"
               required
               value={email}
@@ -156,11 +159,14 @@ function LoginForm() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-300 mb-1">
+            <label htmlFor="password" className="block text-sm font-medium text-gray-300 mb-1">
               Password
             </label>
             <div className="relative">
               <input
+                id="password"
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
+                minLength={isSignUp ? 6 : undefined}
                 type={showPassword ? 'text' : 'password'}
                 required
                 value={password}
@@ -170,6 +176,7 @@ function LoginForm() {
               />
               <button
                 type="button"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-white"
               >

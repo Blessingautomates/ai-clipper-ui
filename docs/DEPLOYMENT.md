@@ -1,5 +1,9 @@
 # Application deployment
 
+For the 2026-11-22 code changes, use
+[the current local audit and go-live setup](LOCAL_AUDIT_AND_GO_LIVE.md).
+The observations and verification counts below describe earlier releases.
+
 The operator reports migration 002 applied and verification completed with
 `total_jobs=0, invalid_jobs=0`. Do not repeat database audits or apply schema
 or storage migrations as part of this deployment.
@@ -19,7 +23,7 @@ The release is not deployed until these changes are published to that target.
 | Vercel server dispatch | `WORKER_GITHUB_TOKEN`, `WORKER_GITHUB_REPOSITORY`, `WORKER_GITHUB_REF` (default `main`) |
 | Actions secrets | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
 | Actions repository variable | `CLIPS_STORAGE_BUCKET`, matching Vercel |
-| Actions secrets for AI clips | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, and `OPENAI_API_KEY` for Whisper; alternatively a working AgentRouter configuration plus `OPENAI_API_KEY` |
+| Actions secrets for AI clips | `OPENAI_API_KEY` alone for OpenAI analysis + Whisper, or `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` for another provider plus `OPENAI_API_KEY` for Whisper |
 
 The public and worker Supabase URLs must identify the same project. Never place
 the service-role or provider keys in public variables. The GitHub dispatch

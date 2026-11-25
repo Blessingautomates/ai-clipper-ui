@@ -53,11 +53,12 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           AGENTROUTER_API_KEY: ${{ secrets.AGENTROUTER_API_KEY }}
           AGENTROUTER_BASE_URL: ${{ secrets.AGENTROUTER_BASE_URL || 'https://agentrouter.org/v1' }}
-          # Optional: set these repo secrets to run analysis on a different
-          # OpenAI-compatible provider instead of AgentRouter.
+          # Explicit OpenAI-compatible provider; OPENAI_API_KEY alone also
+          # enables OpenAI analysis. No provider-specific client headers.
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_MAX_TRANSCRIPT_TOKENS: ${{ vars.LLM_MAX_TRANSCRIPT_TOKENS || '6000' }}
           CLIPS_STORAGE_BUCKET: ${{ vars.CLIPS_STORAGE_BUCKET || 'clips' }}
           MAX_JOBS: ${{ inputs.max_jobs || '5' }}
         run: |

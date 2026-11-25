@@ -12,6 +12,7 @@ const runtimeRequire = process.env.CLIP_JOBS_TEST_RUNTIME
   : createRequire(import.meta.url);
 const { PGlite } = runtimeRequire('@electric-sql/pglite');
 const migration = await readFile(new URL('../migrations/002_clip_jobs_reconciliation.sql', import.meta.url), 'utf8');
+const bootstrap = await readFile(new URL('../migrations/000_fresh_clip_jobs.sql', import.meta.url), 'utf8');
 const verification = await readFile(new URL('../docs/002_clip_jobs_verification.sql', import.meta.url), 'utf8');
 const ownerA = '00000000-0000-0000-0000-000000000001';
 const ownerB = '00000000-0000-0000-0000-000000000002';
@@ -75,6 +76,21 @@ test('audited empty baseline reconciles, verifies, and reruns', async () => {
     await db.exec(migration);
     await verify(db);
     assert.equal((await db.query('SELECT count(*)::int AS n FROM public.clip_jobs')).rows[0].n, 0);
+  } finally { await db.close(); }
+});
+
+test('fresh project bootstrap plus reconciliation installs the verified queue and refuses existing tables', async () => {
+  const db = await baseline();
+  try {
+    // Drop only this synthetic in-memory test table, never a connected database.
+    await db.exec('DROP TABLE public.clip_jobs');
+    await db.exec(bootstrap);
+    assert.equal((await db.query("SELECT has_table_privilege('authenticated', 'public.clip_jobs', 'SELECT') AS allowed")).rows[0].allowed, false);
+    await db.exec(migration);
+    await verify(db);
+    await assert.rejects(db.exec(bootstrap), /refuses an existing/);
+    await db.exec('ROLLBACK');
+    await verify(db);
   } finally { await db.close(); }
 });
 

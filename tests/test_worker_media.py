@@ -74,7 +74,7 @@ class MediaTests(unittest.TestCase):
         def capture(url, destination):
             scratch.append(destination.parent)
             return download(url, destination)
-        with patch.dict(os.environ, {'LLM_API_KEY': '', 'AGENTROUTER_API_KEY': '', 'LLM_BASE_URL': '', 'CLIPS_STORAGE_BUCKET': 'clips'}), \
+        with patch.dict(os.environ, {'LLM_API_KEY': '', 'AGENTROUTER_API_KEY': '', 'OPENAI_API_KEY': '', 'LLM_BASE_URL': '', 'LLM_MODEL': '', 'CLIPS_STORAGE_BUCKET': 'clips'}), \
              patch.object(media, 'public_target', side_effect=self.fixture_target), \
              patch.object(media, 'download_source', side_effect=capture), \
              contextlib.redirect_stdout(io.StringIO()):
@@ -154,7 +154,7 @@ class MediaTests(unittest.TestCase):
         whisper = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=transcribe)))
         llm = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=analyze)))
         with tempfile.TemporaryDirectory() as directory, \
-             patch.dict(os.environ, {'LLM_API_KEY': 'fixture-only', 'LLM_BASE_URL': 'https://fixture.invalid'}), \
+             patch.dict(os.environ, {'LLM_API_KEY': 'fixture-only', 'LLM_BASE_URL': 'https://fixture.invalid', 'LLM_MODEL': 'fixture-model'}), \
              patch.object(media, 'public_target', side_effect=self.fixture_target), \
              patch.object(worker, 'make_llm_client', return_value=llm), \
              patch.object(worker.transcript_mod, '_download_audio', side_effect=AssertionError('Must use downloaded source')), \
@@ -163,7 +163,7 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(source, 'whisper')
             self.assertEqual(len(rendered), 2)
             self.assertTrue(transcribed)
-            self.assertIn('[00:00:00.000 -> 00:00:18.000]', prompts[0])
+            self.assertIn('[00:00:06.000 -> 00:00:12.000] The practical next step', prompts[0])
             for path, clip in rendered:
                 self.assertEqual(clip['selection_source'], 'ai')
                 self.assertEqual(media.validate_mp4(path, 6)['width'], 320)

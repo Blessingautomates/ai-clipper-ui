@@ -1,7 +1,7 @@
 """ToolStack Clipper worker.
 
-Claims a job from Supabase, retrieves a transcript WITH timestamps, asks
-DeepSeek-v4-flash (via AgentRouter) to select viral clips, and writes them back.
+Claims a job from Supabase, transcribes speech with timestamps, selects clips
+with a configured OpenAI-compatible model, and renders private MP4 downloads.
 
 Runs on a GitHub Actions cron (see .github/workflows/worker.yml), and can also be
 driven directly for local testing -- no Supabase required:
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -36,6 +37,7 @@ from uuid import UUID
 from urllib.parse import urlsplit
 
 import media
+from analysis_config import analysis_config, make_analysis_client
 
 import transcript as transcript_mod
 from transcript import TranscriptUnavailable, format_timestamp
@@ -43,15 +45,6 @@ from transcript import TranscriptUnavailable, format_timestamp
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-
-MODEL = "deepseek-v4-flash"
-DEFAULT_BASE_URL = "https://agentrouter.org/v1"
-
-# AgentRouter refuses requests that do not identify the calling client, with
-# 401 {"message": "unauthorized client detected", ...}. These two headers are
-# what it checks, so they must be sent on every request.
-AGENTROUTER_USER_AGENT = "claude-code/0.2.29"
-AGENTROUTER_ORIGINATOR = "claude-code"
 
 # A job is considered orphaned if it has been 'processing' for longer than this.
 # Must exceed the time a legitimate single job can take.
@@ -67,10 +60,8 @@ RUN_BUDGET_SECONDS = 50 * 60
 WINDOW_SECONDS = 2700.0   # 45 minutes
 OVERLAP_SECONDS = 120.0   # 2 minutes
 
-# Coarse token estimate (~4 chars/token) -- good enough to decide whether to
-# window, without pulling in a tokenizer.
-CHARS_PER_TOKEN = 4
-MAX_TRANSCRIPT_TOKENS = 60_000
+# Conservative transcript input budget; overridable for the selected provider.
+MAX_TRANSCRIPT_TOKENS = 6_000
 
 
 # ---------------------------------------------------------------------------
@@ -167,56 +158,13 @@ def require_env(name: str) -> str:
     return value
 
 
-def make_agentrouter_client() -> Any:
-    from openai import OpenAI
-
-    return OpenAI(
-        api_key=require_env("AGENTROUTER_API_KEY"),
-        base_url=os.environ.get("AGENTROUTER_BASE_URL") or DEFAULT_BASE_URL,
-        # AgentRouter rejects requests that do not identify the calling client
-        # with a 401 "unauthorized client detected", so these are required, not
-        # decorative. Sent on every request via default_headers.
-        default_headers={
-            "User-Agent": AGENTROUTER_USER_AGENT,
-            "Originator": AGENTROUTER_ORIGINATOR,
-        },
-    )
-
-
 def model_name() -> str:
-    """Analysis model. Overridable so the provider can change without a code edit."""
-    return os.environ.get("LLM_MODEL") or MODEL
+    config = analysis_config()
+    return config.model if config else 'gpt-4o-mini'
 
 
 def make_llm_client() -> Any:
-    """Build the clip-analysis client, from whichever provider is configured.
-
-    AgentRouter is the default, but it is not a hard dependency: it answers every
-    request with 401 "unauthorized client detected" regardless of key or headers,
-    so the analysis stage has to be able to run against any OpenAI-compatible
-    endpoint (OpenAI, DeepSeek direct, OpenRouter, Groq, ...).
-
-    Selection:
-      - LLM_BASE_URL and/or LLM_API_KEY set -> that endpoint, with NO AgentRouter
-        headers (they are AgentRouter-specific and confuse other providers).
-      - otherwise -> AgentRouter, exactly as before, so nothing changes if the
-        account is unblocked.
-    """
-    key = os.environ.get("LLM_API_KEY")
-    base = os.environ.get("LLM_BASE_URL")
-
-    if not key and not base:
-        return make_agentrouter_client()
-
-    if not key:
-        raise RuntimeError(
-            "LLM_BASE_URL is set but LLM_API_KEY is not; both are required to "
-            "use a non-AgentRouter provider."
-        )
-
-    from openai import OpenAI
-
-    return OpenAI(api_key=key, base_url=base or None)
+    return make_analysis_client()
 
 
 def make_openai_client_or_none() -> Any:
@@ -226,19 +174,18 @@ def make_openai_client_or_none() -> Any:
         return None
     from openai import OpenAI
 
-    return OpenAI(api_key=key)
+    return OpenAI(api_key=key, base_url='https://api.openai.com/v1', timeout=90.0, max_retries=1)
 
 
 # ---------------------------------------------------------------------------
 # Prompt construction
 # ---------------------------------------------------------------------------
 
-def build_timestamped_transcript(segments: Sequence[dict], block_seconds: float = 20.0) -> str:
+def build_timestamped_transcript(segments: Sequence[dict], block_seconds: float = 0.0) -> str:
     """Render segments as '[HH:MM:SS.mmm -> HH:MM:SS.mmm] text' lines.
 
-    Consecutive segments are coalesced into ~block_seconds blocks. Caption tracks
-    emit a snippet every 2-3 seconds, and one prompt line per snippet would spend
-    most of the context window on timestamps instead of words.
+    Keep original segment boundaries by default. Optional coalescing is available
+    for CLI display, while model prompts always retain individual timestamps.
     """
     lines: list[str] = []
     buf: list[str] = []
@@ -269,13 +216,25 @@ def build_timestamped_transcript(segments: Sequence[dict], block_seconds: float 
 
 
 def estimate_tokens(text: str) -> int:
-    return len(text) // CHARS_PER_TOKEN
+    # Conservative for Unicode speech as well as English; no tokenizer dependency.
+    return (len(text.encode('utf-8')) + 2) // 3
+
+
+def transcript_token_budget() -> int:
+    try:
+        value = int(os.environ.get('LLM_MAX_TRANSCRIPT_TOKENS') or MAX_TRANSCRIPT_TOKENS)
+    except ValueError as exc:
+        raise RuntimeError('LLM_MAX_TRANSCRIPT_TOKENS must be an integer') from exc
+    if not 1000 <= value <= 60000:
+        raise RuntimeError('LLM_MAX_TRANSCRIPT_TOKENS must be between 1000 and 60000')
+    return value
 
 
 def window_segments(
     segments: Sequence[dict],
     window_seconds: float = WINDOW_SECONDS,
     overlap_seconds: float = OVERLAP_SECONDS,
+    max_tokens: int | None = None,
 ) -> list[list[dict]]:
     """Split segments into overlapping time windows.
 
@@ -293,14 +252,21 @@ def window_segments(
         window_end = window_start + window_seconds
 
         end_idx = start_idx
+        used_tokens = 0
         while end_idx < len(segments) and segments[end_idx]["start"] < window_end:
+            cost = estimate_tokens(build_timestamped_transcript([segments[end_idx]]) + '\n')
+            if max_tokens and used_tokens + cost > max_tokens:
+                if end_idx == start_idx:
+                    raise RuntimeError('A transcript segment exceeds the configured model input budget')
+                break
+            used_tokens += cost
             end_idx += 1
 
         windows.append(list(segments[start_idx:end_idx]))
         if end_idx >= len(segments):
             break
 
-        boundary = window_end - overlap_seconds
+        boundary = segments[end_idx - 1]['end'] - overlap_seconds
         next_start = start_idx
         while next_start < end_idx and segments[next_start]["start"] < boundary:
             next_start += 1
@@ -309,6 +275,15 @@ def window_segments(
         start_idx = next_start
 
     return windows
+
+
+def safe_error(exc: Exception) -> str:
+    message = str(exc)
+    for name in ('SUPABASE_SERVICE_ROLE_KEY', 'OPENAI_API_KEY', 'LLM_API_KEY', 'AGENTROUTER_API_KEY'):
+        secret = os.environ.get(name)
+        if secret:
+            message = message.replace(secret, '[redacted]')
+    return message[:2000]
 
 
 def _user_prompt(
@@ -396,16 +371,15 @@ def _parse_clips(raw_content: str) -> list[dict]:
 
 def _as_float(value: Any) -> float | None:
     try:
-        return float(value)
+        number = float(value)
+        return number if math.isfinite(number) else None
     except (TypeError, ValueError):
         return None
 
 
 def _as_int(value: Any) -> int | None:
-    try:
-        return int(round(float(value)))
-    except (TypeError, ValueError):
-        return None
+    number = _as_float(value)
+    return int(round(number)) if number is not None else None
 
 
 def _first_key(raw: dict, *names: str) -> Any:
@@ -426,19 +400,15 @@ def normalize_clip(raw: dict, duration: float | None) -> dict | None:
     if start is None or end is None:
         return None
 
-    if end < start:
-        start, end = end, start
-
-    if duration:
-        start = max(0.0, min(start, duration))
-        end = max(0.0, min(end, duration))
-
+    if start < 0 or end - start < 5.0 or (duration and start >= duration):
+        return None
+    end = min(end, start + 90.0, duration if duration else end)
     if end - start < 5.0:
         return None
 
     score = _as_int(_first_key(raw, "virality_score", "score"))
     if score is None:
-        score = 50
+        return None
     score = max(0, min(100, score))
 
     return {
@@ -459,34 +429,11 @@ def normalize_clip(raw: dict, duration: float | None) -> dict | None:
 # Timestamp grounding
 # ---------------------------------------------------------------------------
 #
-# Measured against a real 12-minute talk, the model's start_times were absent
-# from the transcript entirely for 6 clips out of 10, and landed on the moment
-# they described for only 2. Tightening the prompt helps, but adherence varies
-# by model and this cannot be left to the prompt alone.
-#
-# The hooks themselves were accurate: all 10 fuzzy-matched a real window in the
-# transcript at 100%. So the code locates each hook and moves the clip onto it,
-# which makes the timestamps truthful regardless of which model produced them.
+# Provider timestamps are validated against their hook's actual speech. A model
+# response is never sufficient evidence that a phrase occurs at a given offset.
 
-# Words too common to tell one moment from another.
-_GROUNDING_STOPWORDS = frozenset(
-    "a an the and or but to of in on at it i you that was is be had have my me "
-    "with for as so what would will been were there this he she they we not do "
-    "did if".split()
-)
-
-# How much speech a hook may span, and how much of it must be present for the
-# match to count. Below the ratio, the clip keeps the model's own timing.
+# Maximum span of a verbatim hook across adjacent segments.
 _GROUNDING_WINDOW = 12.0
-_GROUNDING_MIN_RATIO = 0.55
-
-
-def _content_words(text: Any) -> set:
-    return {
-        word
-        for word in re.findall(r"[a-z0-9']+", str(text).lower())
-        if word not in _GROUNDING_STOPWORDS
-    }
 
 
 def locate_phrase(
@@ -495,40 +442,28 @@ def locate_phrase(
     hint: float | None = None,
     window: float = _GROUNDING_WINDOW,
 ) -> float | None:
-    """Return the second at which `phrase` is really spoken, or None if nowhere.
-
-    Scores a sliding `window`-second window by the fraction of the phrase's
-    content words it contains. Ties go to the occurrence nearest `hint` (the
-    model's own estimate): a phrase like "the number needed to treat" can recur,
-    and the model at least tends to pick the right region even when its number
-    is wrong outright.
-    """
-    target = _content_words(phrase)
-    if not target or not segments:
+    """Find a verbatim hook at a segment boundary, preferring the nearest repeat."""
+    phrase_words = re.findall(r"[^\W_]+", str(phrase or '').casefold(), flags=re.UNICODE)
+    if not phrase_words or not segments:
         return None
 
-    best_ratio = 0.0
-    best_starts: list[float] = []
-
+    # Require the hook's actual words in order. Word-set overlap alone accepted
+    # unrelated speech (and could not match Arabic or other Unicode scripts).
+    exact_starts = []
     for index, segment in enumerate(segments):
-        start = segment["start"]
-        seen: set = set()
+        words = []
         for later in segments[index:]:
-            if later["start"] > start + window:
+            if later['start'] > segment['start'] + window:
                 break
-            seen |= _content_words(later.get("text", ""))
-        ratio = len(target & seen) / len(target)
-        if ratio > best_ratio:
-            best_ratio, best_starts = ratio, [start]
-        elif ratio == best_ratio and ratio > 0:
-            best_starts.append(start)
-
-    if best_ratio < _GROUNDING_MIN_RATIO:
-        return None
-    if hint is None:
-        return best_starts[0]
-    return min(best_starts, key=lambda value: abs(value - hint))
-
+            words.extend(re.findall(r"[^\W_]+", later.get('text', '').casefold(), flags=re.UNICODE))
+            if words[:len(phrase_words)] == phrase_words:
+                exact_starts.append(segment['start'])
+                break
+            if len(words) >= len(phrase_words):
+                break
+    if exact_starts:
+        return min(exact_starts, key=lambda value: abs(value - hint)) if hint is not None else exact_starts[0]
+    return None
 
 def _caption_end_at_or_after(segments: Sequence[dict], moment: float) -> float:
     """End of the first caption at or after `moment`, so clips don't cut mid-line."""
@@ -546,19 +481,15 @@ def ground_clips(
     """Re-anchor each clip onto the moment its hook is actually spoken.
 
     The clip keeps its own intended length (clamped), only its position moves.
-    Returns (clips, how many were re-anchored, titles of those that were not) --
-    an unlocatable hook keeps the model's timing, because a clip in the wrong
-    place is still worth more than a dropped one.
+    Returns (grounded clips, count, rejected titles). Unlocatable hooks are
+    rejected so guessed timestamps cannot be presented as AI-selected moments.
     """
     anchored = 0
     unlocated: list[str] = []
 
+    grounded = []
     for clip in clips:
-        anchor = (
-            clip.get("hook_sentence")
-            or clip.get("rationale")
-            or clip.get("title")
-        )
+        anchor = clip.get("hook_sentence")
         found = locate_phrase(anchor, segments, hint=clip["start_time"])
         if found is None:
             unlocated.append(clip.get("title") or "untitled")
@@ -566,17 +497,20 @@ def ground_clips(
 
         length = min(max(clip["end_time"] - clip["start_time"], 5.0), 90.0)
         end = _caption_end_at_or_after(segments, found + length)
-        if end - found < 5.0:
-            end = found + length
         if duration:
             end = min(end, duration)
+        end = min(end, found + 90.0)
+        if end - found < 5.0:
+            unlocated.append(clip.get('title') or 'untitled')
+            continue
 
         clip["start_time"] = round(found, 3)
         clip["end_time"] = round(end, 3)
         clip["duration_seconds"] = round(end - found, 3)
         anchored += 1
+        grounded.append(clip)
 
-    return clips, anchored, unlocated
+    return grounded, anchored, unlocated
 
 
 def _merge_overlapping(clips: list[dict]) -> list[dict]:
@@ -626,7 +560,7 @@ def validate_clips(
             more = f" (+{len(unlocated) - 3} more)" if len(unlocated) > 3 else ""
             print(
                 f"[ground] {anchored}/{len(normalised)} clips re-anchored to the "
-                f"transcript; hook not found for: {shown}{more}"
+                f"transcript; rejected hooks: {shown}{more}"
             )
         else:
             print(f"[ground] all {anchored} clips re-anchored to the transcript")
@@ -667,7 +601,7 @@ def _analyze_window(
         # already specifies the shape and _parse_clips tolerates fenced or
         # prose-wrapped output, so retry once without it rather than losing the
         # window. Anything else is a real error and propagates.
-        if "response_format" not in str(exc).lower():
+        if getattr(exc, 'status_code', None) != 400 or "response_format" not in str(exc).lower():
             raise
         response = client.chat.completions.create(**request)
 
@@ -688,10 +622,11 @@ def analyze_clips(
     client = client or make_llm_client()
 
     rendered = build_timestamped_transcript(segments)
-    if estimate_tokens(rendered) <= MAX_TRANSCRIPT_TOKENS:
+    budget = transcript_token_budget()
+    if estimate_tokens(rendered) <= budget:
         windows: list[list[dict]] = [list(segments)]
     else:
-        windows = window_segments(segments)
+        windows = window_segments(segments, max_tokens=budget)
         print(
             f"[analyse] transcript is ~{estimate_tokens(rendered):,} tokens; "
             f"splitting into {len(windows)} overlapping windows"
@@ -702,14 +637,17 @@ def analyze_clips(
     for index, window in enumerate(windows, start=1):
         part = (index, len(windows)) if len(windows) > 1 else None
         try:
-            collected.extend(_analyze_window(client, window, duration, chat_log, part))
+            # Ground within the supplied window; a hook from another window
+            # cannot justify a model response to this one.
+            raw = _analyze_window(client, window, duration, chat_log, part)
+            collected.extend(validate_clips(raw, duration, window))
         except Exception as exc:  # noqa: BLE001 - one bad window must not lose the rest
-            failures.append(f"window {index}/{len(windows)}: {exc}")
-            print(f"[analyse] window {index}/{len(windows)} failed: {exc}")
+            failures.append(f"window {index}/{len(windows)}: {safe_error(exc)}")
+            print(f"[analyse] window {index}/{len(windows)} failed: {safe_error(exc)}")
         if len(windows) > 1:
             print(f"[analyse] window {index}/{len(windows)} -> {len(collected)} clips so far")
 
-    clips = validate_clips(collected, duration, segments)
+    clips = validate_clips(collected, duration)
 
     # Surface the real cause instead of returning an empty list. Otherwise the
     # job is recorded as failed with a generic "no usable clips", while the
@@ -823,11 +761,7 @@ def process_video_job(supabase: Any, job: dict, openai_client: Any = None) -> li
         return clips
 
     except Exception as exc:  # noqa: BLE001 - a failure fails the job, not the run
-        message = str(exc)[:2000]
-        for name in ("SUPABASE_SERVICE_ROLE_KEY", "OPENAI_API_KEY", "LLM_API_KEY", "AGENTROUTER_API_KEY"):
-            secret = os.environ.get(name)
-            if secret:
-                message = message.replace(secret, "[redacted]")
+        message = safe_error(exc)
         print(f"[job {job_id}] FAILED: {message}")
         try:
             saved = supabase.table("clip_jobs").update({
@@ -838,7 +772,7 @@ def process_video_job(supabase: Any, job: dict, openai_client: Any = None) -> li
             if not saved.data:
                 print(f"[job {job_id}] attempt {attempt} no longer owns the job; failure discarded")
         except Exception as update_exc:  # noqa: BLE001
-            print(f"[job {job_id}] could not record failure: {update_exc}")
+            print(f"[job {job_id}] could not record failure: {safe_error(update_exc)}")
         cleanup_attempt(supabase, job, bucket_name, uploaded)
         return None
 
@@ -869,7 +803,7 @@ def build_video(url: str, workdir: Path, openai_client: Any = None):
     _, _, duration = media.probe(source)
     if duration > media.MAX_SOURCE_SECONDS:
         raise ValueError("Source video exceeds the 30 minute limit")
-    if any(os.environ.get(name) for name in ("LLM_API_KEY", "AGENTROUTER_API_KEY", "LLM_BASE_URL")):
+    if analysis_config() is not None:
         result = transcript_mod.get_transcript(url, openai_client=openai_client,
                                                workdir=str(workdir), source_path=str(source))
         suggestions = analyze_clips(result["segments"], duration)

@@ -45,6 +45,11 @@ export async function POST(request) {
         { status: 400 }
       );
     }
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com')
+        || host === 'youtube-nocookie.com' || host.endsWith('.youtube-nocookie.com')) {
+      return NextResponse.json({ error: 'YouTube pages are not supported. Upload an MP4 or use a direct video file URL.' }, { status: 400 });
+    }
 
     // Ownership comes from the verified cookie session. Only these two columns
     // are insertable by authenticated; queue state uses database defaults.
@@ -73,7 +78,7 @@ export async function POST(request) {
       message: 'Video job queued successfully',
       job: data,
       workerDispatch,
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     return NextResponse.json(
       { error: 'Server error processing request' },

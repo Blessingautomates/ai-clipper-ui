@@ -12,21 +12,24 @@ import { NextResponse } from 'next/server';
 export async function GET(request) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get('code');
+  const tokenHash = requestUrl.searchParams.get('token_hash');
+  const type = requestUrl.searchParams.get('type');
   const next = requestUrl.searchParams.get('next') || '/dashboard';
 
-  if (!code) {
+  if (!code && !(tokenHash && ['email', 'signup'].includes(type))) {
     return NextResponse.redirect(
       new URL('/login?error=missing_code', request.url)
     );
   }
 
-  const supabase = await createClient();
-  const { error } = await supabase.auth.exchangeCodeForSession(code);
-
-  if (error) {
-    const url = new URL('/login', request.url);
-    url.searchParams.set('error', error.message);
-    return NextResponse.redirect(url);
+  try {
+    const supabase = await createClient();
+    const { error } = code
+      ? await supabase.auth.exchangeCodeForSession(code)
+      : await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
+    if (error) return NextResponse.redirect(new URL('/login?error=invalid_link', requestUrl));
+  } catch {
+    return NextResponse.redirect(new URL('/login?error=unavailable', requestUrl));
   }
 
   // Validate the parsed origin: URL parsing can normalize backslashes and

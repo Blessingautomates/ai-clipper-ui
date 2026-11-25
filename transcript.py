@@ -20,6 +20,7 @@ and GitHub Actions runners are datacenter IPs, so this fallback fires routinely.
 from __future__ import annotations
 
 import os
+import math
 import re
 import subprocess
 from typing import Any, Iterable, Sequence
@@ -109,19 +110,22 @@ def _coerce_segment(raw: Any) -> dict | None:
     if start is None:
         return None
 
-    text = (field("text") or "").strip()
+    text = field("text")
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
     if not text:
         return None
 
-    end = field("end")
-    if end is None:
-        # Captions give `duration`; Whisper gives `end`.
-        duration = field("duration") or 0.0
-        end = float(start) + float(duration)
-
-    start_f, end_f = float(start), float(end)
-    if end_f < start_f:
-        start_f, end_f = end_f, start_f
+    try:
+        end = field("end")
+        if end is None:
+            end = float(start) + float(field("duration") or 0.0)
+        start_f, end_f = float(start), float(end)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(start_f) or not math.isfinite(end_f) or start_f < 0 or end_f <= start_f:
+        return None
     return {"start": round(start_f, 3), "end": round(end_f, 3), "text": text}
 
 
@@ -354,6 +358,7 @@ def _whisper_segments(openai_client: Any, audio_path: str) -> list[dict]:
             model="whisper-1",
             file=handle,
             response_format="verbose_json",
+            timestamp_granularities=["segment"],
         )
 
     raw = getattr(result, "segments", None)

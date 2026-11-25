@@ -86,7 +86,8 @@ test('verified owner replaces forged userId; worker-owned state is omitted', asy
 
 test('invalid inputs do not insert jobs', async () => {
   for (const body of [null, {}, { videoUrl: '' }, { videoUrl: 123 }, { videoUrl: 'file:///video' },
-    { videoUrl: 'https://' }, { videoUrl: 'https://user:password@example.com/video' }]) {
+    { videoUrl: 'https://' }, { videoUrl: 'https://user:password@example.com/video' },
+    { videoUrl: 'https://www.youtube.com/watch?v=fixture' }, { videoUrl: 'https://youtu.be/fixture' }]) {
     const { response, client } = await generate(body);
     assert.equal(response.status, 400);
     assert.equal(client.inserted.length, 0);

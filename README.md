@@ -9,7 +9,7 @@ The worker renders up to three browser-compatible H.264/AAC MP4s, verifies them
 by decoding, and uploads them to private storage. Owners can play and download
 clips through five-minute signed links.
 
-With a configured analysis provider and OpenAI Whisper key, the worker
+With an OpenAI key (or another analysis provider plus an OpenAI Whisper key), the worker
 transcribes downloaded audio and selects clips from timed speech. Without
 analysis credentials, it renders explicitly labelled preview selections.
 YouTube page ingestion, burned-in subtitles, and vertical reframing are not
@@ -47,6 +47,7 @@ npm run lint
 npm run typecheck
 npm run test:mvp
 npm run test:integration
+npm run test:sql
 npm run build
 ```
 
@@ -66,6 +67,8 @@ python3 worker.py --url 'https://YOUR-HOST/owned-video.mp4' --render-dir /tmp/cl
 ## Deployment
 
 Follow [the application deployment checklist](docs/DEPLOYMENT.md).
+The current [local audit and exact go-live setup](docs/LOCAL_AUDIT_AND_GO_LIVE.md)
+documents provider selection, Auth, existing-project checks, and fresh-project SQL.
 The frontend runs on Vercel with Node 22.x. The worker runs from
 `.github/workflows/worker.yml`, using GitHub Actions secrets. Server dispatch
 requires `WORKER_GITHUB_TOKEN` with Actions write access,

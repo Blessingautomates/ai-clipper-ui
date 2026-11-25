@@ -4,9 +4,13 @@ import base64
 import json
 import os
 import sys
+from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from analysis_config import analysis_config
 
 
 def report(name, passed, **details):
@@ -54,7 +58,12 @@ def main():
     report("video_bucket_upload_limit", True, max_bytes=limit)
     # Optional credentials are reported as availability only. This makes no
     # provider request and does not prove a provider accepts the credentials.
-    analysis = bool(os.environ.get("LLM_BASE_URL") and os.environ.get("LLM_API_KEY")) or bool(os.environ.get("AGENTROUTER_API_KEY"))
+    try:
+        analysis = analysis_config() is not None
+        report("analysis_configuration_valid", True)
+    except (RuntimeError, ValueError):
+        analysis = False
+        report("analysis_configuration_valid", False)
     report("analysis_credentials_present", analysis)
     report("transcription_credentials_present", bool(os.environ.get("OPENAI_API_KEY")))
     return 0 if private and accepts_mp4 else 1

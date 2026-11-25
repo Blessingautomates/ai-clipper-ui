@@ -4,8 +4,8 @@
 # unpinned inline in the workflow YAML, so CI and local runs could silently
 # diverge.
 #
-# Lower bounds only for now: pin exact versions (pip freeze) once a green CI run
-# has confirmed the set that actually resolves.
+# Direct SDK/tool versions are pinned to the locally resolved runtime.
+# Transitive versions remain constrained by those packages.
 #
 # youtube-transcript-api is pinned exactly, because transcript.py was written
 # against an INSPECTED build rather than a guessed API. Verified against 1.2.4:
@@ -18,7 +18,7 @@
 #     (text, start, duration) -- no `end`, which is why the normaliser derives
 #     `end = start + duration`.
 
-yt-dlp>=2024.8.6
-openai>=1.40.0
+yt-dlp==2026.10.26
+openai==3.57.0
 supabase==2.34.1
 youtube-transcript-api==1.2.4
