@@ -12,6 +12,7 @@
     "lint": "eslint",
     "test:api": "node --experimental-vm-modules --test tests/generate-route.test.mjs tests/jobs-route.test.mjs tests/worker-dispatch.test.mjs tests/uploads-route.test.mjs tests/auth-routes.test.mjs",
     "test:sql": "node --test tests/clip-jobs-reconciliation.test.mjs tests/private-clips-storage.test.mjs",
+    "test:studio": "node --test tests/studio-jobs.test.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "test:worker": "python3 -m unittest discover -s tests -p 'test_worker*.py' -v",
     "test:provider": "python3 -m unittest discover -s tests -p 'test_provider*.py' -v",

@@ -24,19 +24,20 @@ async function route(file, client) {
 
 function clientFor({ user = { id: owner }, job, dbError, signError } = {}) {
   const filters = [];
+  const selections = [];
   const signed = [];
   const row = job ?? { id: jobId, user_id: owner, status: 'completed', clips: [
     { clip_number: 1, storage_bucket: 'clips', object_path: path },
   ] };
   const query = {
-    select() { return query; },
+    select(columns) { selections.push(columns); return query; },
     eq(name, value) { filters.push([name, value]); return query; },
     order() { return query; },
     limit: async () => ({ data: [row].filter((r) => filters.every(([key, value]) => r[key] === value)), error: dbError }),
     maybeSingle: async () => ({ data: filters.every(([key, value]) => row[key] === value) ? row : null, error: dbError }),
   };
   return {
-    filters, signed,
+    filters, selections, signed,
     auth: { getUser: async () => ({ data: { user }, error: null }) },
     from: (name) => { assert.equal(name, 'clip_jobs'); return query; },
     storage: { from: (bucket) => ({ createSignedUrl: async (objectPath, expires, options) => {
@@ -58,11 +59,14 @@ test('job list requires authentication and explicitly filters by verified owner'
   const anonymousRoute = await route('../app/api/jobs/route.js', anonymous);
   assert.equal((await anonymousRoute.GET()).status, 401);
   assert.equal(anonymous.filters.length, 0);
-  const client = clientFor();
+  const startedAt = '2026-11-11T00:00:00Z';
+  const client = clientFor({ job: { id: jobId, user_id: owner, status: 'processing', processing_started_at: startedAt } });
   const { GET } = await route('../app/api/jobs/route.js', client);
   const response = await GET();
   assert.equal(response.status, 200);
   assert.deepEqual(client.filters, [['user_id', owner]]);
+  assert.ok(client.selections[0].split(',').includes('processing_started_at'));
+  assert.equal(response.body.jobs[0].processing_started_at, startedAt);
   assert.equal(response.headers['Cache-Control'], 'private, no-store');
 });
 

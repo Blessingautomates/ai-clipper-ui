@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { completedTransitions, isActiveJob, pipelineStage, timestamp, visibleJobNotice } from '../lib/studio-jobs.mjs';
+
+test('queue notices belong to one job and disappear when it advances or leaves the list', () => {
+  const notice = { jobId: 'new-job', message: 'Job queued.' };
+  const unrelated = { id: 'older-job', status: 'pending' };
+  for (const status of ['pending', 'queued']) assert.equal(visibleJobNotice(notice, [unrelated, { id: 'new-job', status }]), notice);
+  for (const status of ['processing', 'completed', 'failed']) assert.equal(visibleJobNotice(notice, [unrelated, { id: 'new-job', status }]), null);
+  assert.equal(visibleJobNotice(notice, [unrelated]), null);
+  assert.equal(visibleJobNotice(null, [unrelated]), null);
+});
+
+test('real processing stages override elapsed guide time, without reporting premature completion', () => {
+  for (const [field, stage, index] of [['stage', 'transcribing', 1], ['processing_stage', 'detecting-hooks', 2], ['current_stage', 'rendering', 3], ['stage', 'uploading_clips', 3]]) {
+    assert.deepEqual(pipelineStage({ status: 'processing', [field]: stage }, 9000), { index, real: true });
+  }
+  assert.deepEqual(pipelineStage({ status: 'processing', stage: 'completed' }, 9000), { index: 3, real: false });
+  assert.deepEqual(pipelineStage({ status: 'pending', stage: 'rendering' }, 9000), { index: 0, real: true });
+});
+
+test('rolling processing guide advances and stays below clips ready until the API completes', () => {
+  for (const [elapsed, index] of [[0, 1], [25, 2], [50, 3], [3600, 3], [-20, 1]]) {
+    assert.deepEqual(pipelineStage({ status: 'processing' }, elapsed), { index, real: false });
+  }
+  assert.deepEqual(pipelineStage({ status: 'completed' }, 0), { index: 4, real: true });
+  assert.deepEqual(pipelineStage({ status: 'failed' }, 90), { index: -1, real: true });
+  for (const status of ['pending', 'queued', 'processing']) assert.equal(isActiveJob({ status }), true);
+  for (const status of ['completed', 'failed']) assert.equal(isActiveJob({ status }), false);
+});
+
+test('completion notifications require an opted-in active-to-completed transition', () => {
+  const previous = new Map([['a', 'processing'], ['b', 'pending'], ['c', 'completed'], ['d', 'processing']]);
+  const requested = new Set(['a', 'c', 'd', 'e']);
+  const jobs = ['a', 'b', 'c', 'e'].map((id) => ({ id, status: 'completed' }));
+  jobs.push({ id: 'd', status: 'failed' });
+  assert.deepEqual(completedTransitions(previous, jobs, requested).map((job) => job.id), ['a']);
+  assert.deepEqual(completedTransitions(new Map(jobs.map((job) => [job.id, job.status])), jobs, requested), []);
+});
+
+test('source timestamps and elapsed timers format safely', () => {
+  assert.equal(timestamp(134.9), '2:14');
+  assert.equal(timestamp(-1), '0:00');
+  assert.equal(timestamp(undefined), '0:00');
+  assert.equal(timestamp('bad'), '0:00');
+  assert.equal(timestamp(3661), '61:01');
+});
