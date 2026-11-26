@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { completedTransitions, isActiveJob, pipelineStage, timestamp, visibleJobNotice } from '../lib/studio-jobs.mjs';
+import { completedTransitions, isActiveJob, jobActivityTransitions, pipelineStage, timestamp, visibleJobNotice } from '../lib/studio-jobs.mjs';
 
 test('queue notices belong to one job and disappear when it advances or leaves the list', () => {
   const notice = { jobId: 'new-job', message: 'Job queued.' };
@@ -36,6 +36,21 @@ test('completion notifications require an opted-in active-to-completed transitio
   jobs.push({ id: 'd', status: 'failed' });
   assert.deepEqual(completedTransitions(previous, jobs, requested).map((job) => job.id), ['a']);
   assert.deepEqual(completedTransitions(new Map(jobs.map((job) => [job.id, job.status])), jobs, requested), []);
+});
+
+test('in-app activity ignores the initial backlog and reports live updates without repeating them', () => {
+  const previous = new Map([['queue', 'pending'], ['start', 'queued'], ['ready', 'processing'], ['failed', 'processing']]);
+  const jobs = [
+    { id: 'queue', status: 'queued' }, { id: 'start', status: 'processing' },
+    { id: 'ready', status: 'completed' }, { id: 'failed', status: 'failed' }, { id: 'new', status: 'pending' },
+  ];
+  assert.deepEqual(jobActivityTransitions(new Map(), jobs, false), []);
+  const updates = [
+    { jobId: 'start', message: 'Processing started' }, { jobId: 'ready', message: 'Clips ready' }, { jobId: 'failed', message: 'Processing failed' },
+  ];
+  assert.deepEqual(jobActivityTransitions(previous, jobs, false), updates);
+  assert.deepEqual(jobActivityTransitions(previous, jobs, true), [...updates, { jobId: 'new', message: 'Video queued' }]);
+  assert.deepEqual(jobActivityTransitions(new Map(jobs.map(({ id, status }) => [id, status])), jobs, true), []);
 });
 
 test('source timestamps and elapsed timers format safely', () => {

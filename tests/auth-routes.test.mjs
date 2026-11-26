@@ -7,16 +7,18 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { NextResponse, NextRequest } = require('next/server');
+const { jsx } = require('react/jsx-runtime');
 
 async function load(file, exports, env = {}) {
   const context = vm.createContext({ URL, process: { env } });
   const source = await readFile(new URL(file, import.meta.url), 'utf8');
   const code = file.endsWith('.ts') || file.endsWith('.tsx')
-    ? ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+    ? ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
     : source;
   const routeModule = new vm.SourceTextModule(code, { context });
   await routeModule.link((specifier) => {
     const values = specifier === 'next/server' ? { NextResponse }
+      : specifier === 'react/jsx-runtime' ? { jsx }
       : exports[specifier];
     assert.ok(values, `Unexpected import: ${specifier}`);
     return new vm.SyntheticModule(Object.keys(values), function () {
@@ -98,12 +100,18 @@ test('dashboard proxy forwards refreshed auth cookies to the server render and b
 });
 
 test('dashboard layout redirects anonymous users and permits a verified session', async () => {
-  for (const user of [null, { id: 'owner' }]) {
+  function StudioProfileProvider() {}
+  for (const user of [null, { id: 'owner', email: 'owner@example.com' }]) {
     const { default: layout } = await load('../app/dashboard/layout.tsx', {
       '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user }, error: null }) } }) },
+      '@/components/studio-sidebar': { StudioProfileProvider },
       'next/navigation': { redirect: (path) => { throw new Error(`redirect:${path}`); } },
     }, { NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fixture' });
-    if (user) assert.equal(await layout({ children: 'dashboard' }), 'dashboard');
-    else await assert.rejects(layout({ children: 'dashboard' }), /redirect:\/login/);
+    if (user) {
+      const result = await layout({ children: 'dashboard' });
+      assert.equal(result.type, StudioProfileProvider);
+      assert.equal(result.props.email, user.email);
+      assert.equal(result.props.children, 'dashboard');
+    } else await assert.rejects(layout({ children: 'dashboard' }), /redirect:\/login/);
   }
 });

@@ -6,10 +6,13 @@
   --foreground: #0b0b0f;
   --accent: #e11d48;
   --accent-bright: #ff1e56;
+  --accent-text: #c61c45;
+  --on-accent: #fff;
   --muted: #68616a;
   --border: #eee4e8;
   --green: #10b981;
   --card: #fff;
+  --sidebar-hover: #f9edf2;
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 100px; }
@@ -202,8 +205,6 @@ svg { flex-shrink: 0; }
 .auth-footer { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 10px; color: var(--muted); padding: 25px; }
 .auth-footer svg { color: var(--accent); }
 .auth-loading { min-height: 100vh; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--accent); font-size: 14px; }
-.dashboard-nav { display: flex; align-items: center; gap: 24px; }
-.dashboard-nav > span { display: flex; align-items: center; gap: 8px; font-size: 9px; letter-spacing: 1.5px; color: var(--muted); }
 .dashboard-main { padding-top: 42px; }
 .dashboard-heading { display: flex; justify-content: space-between; align-items: center; gap: 24px; margin-bottom: 30px; }
 .dashboard-heading h1 { font-size: 40px; font-weight: 850; line-height: 1.2; letter-spacing: -1.8px; margin-top: 9px; }
@@ -496,9 +497,6 @@ svg { flex-shrink: 0; }
   .auth-title h2 { font-size: 24px; }
   .auth-title .eyebrow { font-size: 7px; }
   .auth-security { font-size: 9px; }
-  .dashboard-nav { gap: 10px; }
-  .dashboard-nav > span { display: none; }
-  .dashboard-nav .button { font-size: 10px; padding-inline: 10px; }
   .dashboard-main { padding-top: 28px; }
   .dashboard-heading { flex-direction: column; align-items: flex-start; gap: 20px; margin-bottom: 23px; }
   .dashboard-heading .eyebrow { font-size: 7px; letter-spacing: 1px; }

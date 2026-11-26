@@ -1,0 +1,81 @@
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #141112;
+  --card: #1e191b;
+  --border: #2e2629;
+  --foreground: #faf5f6;
+  --muted: #b8aab0;
+  --accent: #f43f5e;
+  --accent-bright: #ff647d;
+  --accent-text: #ff879a;
+  --on-accent: #141112;
+  --sidebar-hover: #2b2225;
+  --green: #34d399;
+  --gold: #f59e0b;
+  --inset: #181416;
+  --control-border: #79636c;
+  --rose-surface: #332126;
+  --rose-border: #67434c;
+  --green-surface: #19322a;
+  --green-border: #285445;
+
+  & ::selection { background: var(--accent); color: var(--on-accent); }
+
+  & :is(.button-primary, .brand-mark, .demo-sticker, .active .workflow-icon) { color: var(--on-accent); }
+  & .button-primary { box-shadow: none; }
+  & .site-header { background: #141112ef; }
+  & :is(.button-outline, .field input) { border-color: var(--control-border); background: var(--inset); }
+  & .button-outline:hover:not(:disabled) { background: var(--rose-surface); border-color: var(--accent); }
+  & .field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #f43f5e2e; }
+  & .field input::placeholder { color: var(--muted); }
+  & .skip-link { background: var(--card); color: var(--accent-text); }
+
+  & :is(.studio-demo, .workflow-tabs button, .workflow-panel, .workflow-visual-icon, .auth-card, .upload-studio, .job-card, .clip-card, .studio-toast) { background: var(--card); border-color: var(--border); }
+  & :is(.studio-demo, .auth-card, .studio-toast) { box-shadow: 0 16px 48px #0004; }
+  & :is(.demo-source, .drop-zone, .studio-empty) { background: var(--inset); }
+  & :is(.drop-zone, .studio-empty) { border-color: var(--control-border); }
+  & :is(.drop-zone:hover, .drop-zone.dragging, .drop-zone:focus-within) { background: var(--rose-surface); border-color: var(--accent); }
+  & :is(.demo-presets, .segmented-control, .demo-label, .workflow-icon, .job-icon, .jobs-heading h2 span, .preview-selection, .genre-pill) { background: var(--sidebar-hover); border-color: var(--border); color: var(--muted); }
+  & :is(.demo-presets, .segmented-control) button.selected { background: var(--card); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--rose-border); }
+  & :is(.demo-label, .demo-caption, .hero-limits span, .timeline-labels, .workflow-tabs small, .auth-divider, .auth-security, .password-field button, .drop-zone > small, .remove-file, .url-input svg, .upload-info > small, .jobs-heading > span, .job-source .eyebrow, .pipeline-time, .pipeline-steps small, .pipeline-steps strong, .pipeline-activity p, .pipeline-cloud p, .results-heading p, .clip-number, .clip-play small, .clip-meta, .clip-dimensions, .clip-rationale, .clip-rationale strong, .clip-caption, .dashboard-footer, .studio-toast button) { color: var(--muted); }
+  & :is(.nav-actions a:not(.button):hover, .back-link:hover, .password-field button:hover, .remove-file:hover, .demo-scan-label, .demo-footer button, .copy-hook, .site-footer > a:last-child, .drop-zone > span > button) { color: var(--accent-text); }
+
+  & :is(.creator-strip, .landing-cta, .workflow-visual, .workflow-tabs button:hover, .workflow-tabs button.active, .auth-art-card, .job-notice, .pipeline-activity, .clip-hook) { background: var(--rose-surface); border-color: var(--rose-border); }
+  & :is(.file-symbol, .studio-icon, .upload-tag, .empty-icon, .upload-feedback, .job-status, .processing-pill) { background: var(--rose-surface); color: var(--accent-text); border-color: var(--rose-border); }
+  & :is(.workflow-visual small, .auth-art-card > span, .job-notice, .clip-hook .eyebrow) { color: var(--accent-text); }
+  & .workflow-large-number { color: #452c33; }
+  & .active .workflow-icon { background: var(--accent); }
+  & .cta-scissors { color: #75424c; }
+  & .auth-art-card { box-shadow: 12px 12px 0 #251a1e; }
+  & .auth-art-wave i { background: var(--accent); }
+  & .studio-stats > div { border-color: var(--border); }
+  & :is(.source-timeline, .indeterminate-progress) { background: #483038; }
+  & .waveform i { background: #a76875; }
+  & .timeline-marker { background: #f43f5e38; border-color: #f43f5e80; }
+
+  & .demo-preview { background: var(--inset); }
+  & .demo-preview.podcast { background: radial-gradient(ellipse at 20% 30%, #8d6055, transparent 60%), linear-gradient(150deg, #593832, #211719); }
+  & .podcast .preview-art span:first-child { box-shadow: 0 50px 0 15px #342527; }
+  & .podcast .preview-art span:nth-child(2) { border-color: #2d2224; }
+  & .podcast .preview-art span:nth-child(3) { background: #1c1516; }
+  & .demo-preview.tech { background: radial-gradient(ellipse at 30% 20%, #a27450, transparent 60%), linear-gradient(135deg, #5e4133, #1b1515); }
+  & .tech .preview-art span { border-color: #bb8c66; background: linear-gradient(130deg, #c68f6344, #512e24); }
+  & .tech .preview-art span:nth-child(3) { background: #e5b68e; }
+  & .demo-preview::after { background: linear-gradient(transparent, #141112eb); }
+  & .clip-player { background: var(--background); }
+  & .clip-play { background: radial-gradient(ellipse at 50% 0%, #503337, var(--background) 80%); color: var(--foreground); }
+  & .clip-play > span { color: var(--accent-text); }
+  & :is(.score-badge, .preview-score, .timestamp-pill) { background: #382b1e; color: var(--gold); border-color: #5d462b; }
+  & .pipeline-time time { color: var(--gold); }
+
+  & :is(.alert, .job-status.failed) { background: var(--rose-surface); color: #ff9bad; border-color: var(--rose-border); }
+  & :is(.selected-file > span, .demo-output-heading > span:last-child, .studio-stats > div:last-child strong, .results-heading > span, .pipeline-steps .done strong) { color: var(--green); }
+  & :is(.auth-art-tag, .alert-success, .selected-file-icon, .job-status.complete, .pipeline-steps .done .pipeline-node, .pipeline-cloud .button[aria-pressed="true"]) { color: var(--green); background: var(--green-surface); border-color: var(--green-border); }
+  & .pipeline-node { color: var(--muted); background: var(--inset); border-color: var(--border); }
+  & .pipeline-steps li::after { background: var(--border); }
+  & .pipeline-steps li.done::after { background: var(--green-border); }
+  & .pipeline-steps li.visited::after { background: var(--rose-border); }
+  & :is(.pipeline-steps .active .pipeline-node, .pipeline-steps .visited .pipeline-node) { background: var(--rose-surface); border-color: var(--rose-border); color: var(--accent-text); }
+  & :is(.pipeline-steps .active strong, .pipeline-steps .active small) { color: var(--accent-text); }
+  & :is(.job-card[data-highlighted], .clip-card:hover) { border-color: var(--accent); }
+}

@@ -2,12 +2,13 @@ import Link from 'next/link';
 import { ArrowRight, ArrowUpRight, Check, Clapperboard, Scissors, Sparkles } from 'lucide-react';
 import { Brand } from '@/components/brand';
 import { StudioDemo } from '@/components/studio-demo';
+import { ThemeToggle } from '@/components/theme-toggle';
 import { Workflow } from '@/components/workflow';
 
 export default function HomePage() {
   return <>
     <a className="skip-link" href="#main">Skip to content</a>
-    <header className="site-header"><nav className="nav-shell" aria-label="Main navigation"><Brand /><div className="nav-actions"><a href="#how-it-works" className="nav-how">How It Works</a><Link href="/login" className="nav-signin">Sign In</Link><Link href="/login?mode=signup" className="button button-primary button-small">Get Started <ArrowUpRight size={15} /></Link></div></nav></header>
+    <header className="site-header"><nav className="nav-shell" aria-label="Main navigation"><Brand /><div className="nav-actions"><a href="#how-it-works" className="nav-how">How It Works</a><ThemeToggle /><Link href="/login" className="nav-signin">Sign In</Link><Link href="/login?mode=signup" className="button button-primary button-small">Get Started <ArrowUpRight size={15} /></Link></div></nav></header>
     <main id="main">
       <section className="hero section-shell">
         <div className="hero-copy"><span className="eyebrow hero-eyebrow"><span className="live-dot" /> YOUR CONTENT. MAIN CHARACTER ENERGY.</span>
