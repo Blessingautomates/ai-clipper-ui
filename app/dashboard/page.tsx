@@ -10,7 +10,7 @@ import { browserNotificationChange, StudioSidebar, type ActivityEntry, type Hist
 import { errorMessage, readResponse, StudioRequestError } from '@/lib/studio-api';
 import { completedTransitions, isActiveJob, jobActivityTransitions, visibleJobNotice } from '@/lib/studio-jobs.mjs';
 
-type Job = { id: string; video_url: string; status: string; clips?: Clip[]; created_at?: string; transcript_source?: string; error_message?: string; stage?: string; current_stage?: string; processing_stage?: string; processing_started_at?: string | null };
+type Job = { id: string; video_url: string; status: string; clips?: Clip[]; created_at?: string; transcript_source?: string; error_message?: string; stage?: string; current_stage?: string; processing_stage?: string; processing_started_at?: string | null; credits_held?: number | null; framing?: string };
 type Notice = { jobId: string; message: string };
 
 const statusLabels = new Map([['pending', 'Queued'], ['queued', 'Queued'], ['processing', 'Processing'], ['completed', 'Clips ready'], ['failed', 'Processing failed']]);
@@ -33,6 +33,8 @@ export default function Dashboard() {
   const router = useRouter();
   const [videoUrl, setVideoUrl] = useState('');
   const [inputMode, setInputMode] = useState('upload');
+  const [framing, setFraming] = useState('original');
+  const [creditsRemaining, setCreditsRemaining] = useState<number | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const uploaded = useRef<{ file: File; path: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -92,6 +94,7 @@ export default function Dashboard() {
         if (subscriptionsChanged) setSubscribed(new Set(requestedNotifications.current));
         previousStatuses.current = new Map(nextJobs.map((job) => [job.id, job.status]));
         setJobs(nextJobs);
+        setCreditsRemaining(data.creditsRemaining ?? null);
         setPollError('');
       }
     } catch (err) {
@@ -142,6 +145,7 @@ export default function Dashboard() {
     setNotice(null);
     setUploadPhase('Preparing your video…');
     try {
+      if (creditsRemaining === 0) throw new Error('You have no credits remaining. Video processing requires 1 credit per started minute.');
       let body: { videoUrl: string } | { uploadPath: string } = { videoUrl: videoUrl.trim() };
       if (inputMode === 'upload') {
         if (!videoFile || videoFile.size <= 0 || videoFile.size > 100 * 1024 * 1024 || !videoFile.name.toLowerCase().endsWith('.mp4')) throw new Error('Choose an MP4 up to 100 MB.');
@@ -157,11 +161,11 @@ export default function Dashboard() {
           uploaded.current = { file: videoFile, path: prepared.path };
         }
         body = { uploadPath: uploaded.current.path };
-        setUploadPhase('Video uploaded. Queueing your clips…');
-      } else setUploadPhase('Queueing your direct video URL…');
+        setUploadPhase('Video uploaded. Submitting for duration check…');
+      } else setUploadPhase('Submitting your video URL…');
       const data = await readResponse(await fetch('/api/generate', {
         signal: AbortSignal.timeout(20000), method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, framing }),
       }));
       // A poll can see the new job while the submit response is still waiting on worker dispatch.
       if (!jobsWithActivity.current.has(data.job.id)) {
@@ -177,7 +181,7 @@ export default function Dashboard() {
       setVideoFile(null);
       uploaded.current = null;
       if (fileInput.current) fileInput.current.value = '';
-      setNotice({ jobId: data.job.id, message: data.workerDispatch === 'dispatched' ? 'Job queued. Processing will start when a worker is available.' : 'Job saved. Waiting for the processing worker to pick it up.' });
+      setNotice({ jobId: data.job.id, message: 'Video submitted. The worker will check its duration and available credits before processing.' });
     } catch (err) {
       setNotice(null);
       setError(errorMessage(err));
@@ -237,6 +241,7 @@ export default function Dashboard() {
   return <div className="studio-shell">
     <a className="skip-link" href="#studio-main">Skip to studio</a>
     <StudioSidebar
+      creditsRemaining={creditsRemaining}
       history={creations.map(({ history }) => history)}
       loading={loading}
       activity={activity}
@@ -251,11 +256,19 @@ export default function Dashboard() {
       <div className="dashboard-heading"><div><span className="eyebrow accent">LET’S MAKE SOMETHING WORTH SHARING</span><h1>Your creator studio<span>.</span></h1><p>Big ideas in. Great clips out.</p></div><div className="studio-stats"><div><strong>{loading ? '—' : String(activeCount).padStart(2, '0')}</strong><span>In the pipeline</span></div><div><strong>{loading ? '—' : String(readyCount).padStart(2, '0')}</strong><span>Clips ready</span></div></div></div>
       <form onSubmit={handleGenerate} className="upload-studio" aria-busy={submitting}>
         <div className="upload-heading"><div className="upload-title"><span className="studio-icon"><CloudUpload size={24} /></span><div><h2 ref={uploadTitle} tabIndex={-1}>Upload studio</h2><p>Your next great clip starts here.</p></div></div><span className="upload-tag"><Sparkles size={13} /> UP TO 3 CLIPS</span></div>
-        <div className="upload-body"><div className="upload-source"><div className="segmented-control" aria-label="Video source"><button type="button" disabled={submitting} aria-pressed={inputMode === 'upload'} className={inputMode === 'upload' ? 'selected' : ''} onClick={() => setInputMode('upload')}><CloudUpload size={16} /> Upload MP4</button><button type="button" disabled={submitting} aria-pressed={inputMode === 'url'} className={inputMode === 'url' ? 'selected' : ''} onClick={() => setInputMode('url')}><LinkIcon size={16} /> Direct Video URL</button></div>
+        <div className="upload-body"><div className="upload-source"><div className="segmented-control" aria-label="Video source"><button type="button" disabled={submitting} aria-pressed={inputMode === 'upload'} className={inputMode === 'upload' ? 'selected' : ''} onClick={() => setInputMode('upload')}><CloudUpload size={16} /> Upload MP4</button><button type="button" disabled={submitting} aria-pressed={inputMode === 'url'} className={inputMode === 'url' ? 'selected' : ''} onClick={() => setInputMode('url')}><LinkIcon size={16} /> Video URL</button></div>
           {inputMode === 'upload' ? <div className={`drop-zone ${dragging ? 'dragging' : ''} ${videoFile ? 'has-file' : ''}`} onDragOver={(event) => { event.preventDefault(); if (!submitting) setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); if (!submitting) chooseFile(event.dataTransfer.files[0] || null); }}>
             <input ref={fileInput} id="video-file" type="file" aria-label="Choose an MP4 file" tabIndex={-1} accept="video/mp4,.mp4" disabled={submitting} onChange={(event) => chooseFile(event.target.files?.[0] || null)} className="visually-hidden" />
             {videoFile ? <><span className="drop-icon selected-file-icon"><FileVideo size={26} /></span><div className="selected-file"><strong>{videoFile.name}</strong><span>{(videoFile.size / 1024 / 1024).toFixed(1)} MB · MP4 · Ready to upload <Check size={12} /></span></div><button type="button" className="remove-file" disabled={submitting} aria-label="Remove selected file" onClick={() => { chooseFile(null); if (fileInput.current) fileInput.current.value = ''; }}><X size={17} /></button></> : <><span className="drop-icon"><Plus size={27} /></span><strong>Drop your video here</strong><span>or <button type="button" disabled={submitting} onClick={() => fileInput.current?.click()}>browse files</button></span><small>MP4 · up to 100 MB · up to 30 min</small></>}
-          </div> : <div className="url-source field"><label htmlFor="video-url">Direct video file URL</label><div className="url-input"><LinkIcon size={18} /><input id="video-url" type="url" required disabled={submitting} maxLength={4096} value={videoUrl} onChange={(event) => setVideoUrl(event.target.value)} placeholder="https://example.com/video.mp4" /></div><p>Direct file links up to 256 MB / 30 min.<br />YouTube page links aren’t supported.</p></div>}
+          </div> : <div className="url-source field"><label htmlFor="video-url">YouTube or direct video URL</label><div className="url-input"><LinkIcon size={18} /><input id="video-url" type="url" required disabled={submitting} maxLength={4096} value={videoUrl} onChange={(event) => setVideoUrl(event.target.value)} placeholder="https://example.com/video.mp4" /></div><p>Use a public YouTube video or a direct file link. Up to 256 MB and 30 min.</p></div>}
+          <div className="studio-framing field">
+            <label htmlFor="clip-framing">Clip framing</label>
+            <select id="clip-framing" value={framing} onChange={(event) => setFraming(event.target.value)} disabled={submitting}>
+              <option value="original">Original aspect ratio</option>
+              <option value="vertical">9:16 Vertical center crop</option>
+            </select>
+            <p aria-live="polite">{creditsRemaining === null ? 'Credits unavailable' : `${creditsRemaining} ${creditsRemaining === 1 ? 'credit' : 'credits'} remaining`}. Each started minute uses 1 credit.</p>
+          </div>
         </div><div className="upload-info"><span className="eyebrow accent">YOUR CONTENT, REIMAGINED</span><h3>One video.<br /><span>More possibilities.</span></h3><p>AI finds the hooks. FFmpeg makes the cuts. You pick your next post.</p><button type="submit" disabled={submitting} className="button button-primary">{submitting ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}{submitting ? 'Creating your job…' : 'Generate clips'}{!submitting && <ArrowRight size={16} />}</button><small><ShieldCheck size={13} /> Use a video you have permission to process.</small></div></div>
         {submitting && <div className="upload-feedback" role="status"><LoaderCircle className="spin" size={16} /><span>{uploadPhase}</span><div className="indeterminate-progress"><i /></div></div>}
       </form>
@@ -263,7 +276,7 @@ export default function Dashboard() {
       {pollError && <p role="alert" className="alert alert-error">{pollError} Retrying automatically.</p>}
       <section className="jobs-section" aria-label="Your video jobs"><div className="jobs-heading"><h2>Your creations <span>{jobs.length}</span></h2><span><span className="live-dot" /> AUTO-UPDATING</span></div>
         {loading && <div className="studio-empty" role="status"><LoaderCircle className="spin" size={26} /><p>Loading your studio…</p></div>}
-        {!loading && !pollError && !jobs.length && <div className="studio-empty"><span className="empty-icon"><Clapperboard size={31} /></span><h3>The next great moment is yours.</h3><p>Upload a video or paste a direct URL to create your first clips.</p><button type="button" className="button button-outline button-small" onClick={() => { if (inputMode === 'upload') fileInput.current?.click(); else document.getElementById('video-url')?.focus(); }}><Plus size={15} /> Add your first video</button></div>}
+        {!loading && !pollError && !jobs.length && <div className="studio-empty"><span className="empty-icon"><Clapperboard size={31} /></span><h3>The next great moment is yours.</h3><p>Upload a video or paste a video URL to create your first clips.</p><button type="button" className="button button-outline button-small" onClick={() => { if (inputMode === 'upload') fileInput.current?.click(); else document.getElementById('video-url')?.focus(); }}><Plus size={15} /> Add your first video</button></div>}
         {creations.map(({ job, clips, history, number, source }) => {
           return <section key={job.id} id={`studio-job-${job.id}`} tabIndex={-1} className="job-card" data-highlighted={selectedJob === job.id || undefined} aria-labelledby={`studio-video-${job.id}`}>
             <div className="job-heading"><span className="job-icon"><Film size={19} /></span><div className="job-source"><span className="eyebrow" id={`studio-video-${job.id}`}>VIDEO {number}{history.createdAt && ` · ${history.dateLabel}`}</span><h3 title={source}>{source}</h3></div><span role="status" className={`job-status ${history.statusClass}`}>{job.status === 'completed' ? <Check size={14} /> : job.status === 'failed' ? <X size={14} /> : <span className="live-dot" />}{history.statusLabel}</span></div>

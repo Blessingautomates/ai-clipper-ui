@@ -76,6 +76,6 @@ export function StudioDemo() {
       </div>
       <footer className="demo-footer"><span><span className="live-dot green" /> AI selection → MP4 clips</span><button type="button" onClick={() => choose(selected)}>Replay demo <ArrowUpRight size={12} /></button></footer>
     </section>
-    <div className="demo-caption">Illustrative vertical previews · actual clip framing follows your source</div>
+    <div className="demo-caption">Illustrative 9:16 previews</div>
   </div>;
 }

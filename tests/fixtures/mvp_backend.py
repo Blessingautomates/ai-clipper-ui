@@ -40,6 +40,7 @@ subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i',
                 'sine=frequency=440:sample_rate=44100', '-t', '18', '-c:v', 'libx264',
                 '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', str(source)], check=True)
 rows = []
+balances = {}
 lock = threading.RLock()
 requests = queue.Queue()
 
@@ -117,6 +118,32 @@ class Handler(BaseHTTPRequestHandler):
                                        'created_at': '2026-11-11T00:00:00Z'})
         if path.startswith('/rest/v1/'):
             with lock:
+                if path.endswith('/rpc/get_credit_balance') and owner:
+                    return self.response(200, balances.setdefault(owner, 30))
+                if path.endswith('/rpc/queue_credit_job') and owner:
+                    args = json.loads(body)
+                    if not balances.setdefault(owner, 30):
+                        return self.response(402, {'code': 'PT402', 'message': 'No credits remaining'})
+                    row = {'id': str(uuid.uuid4()), 'user_id': owner, 'video_url': args['p_video_url'],
+                           'framing': args['p_framing'], 'status': 'pending', 'clips': [],
+                           'attempts': 0, 'created_at': '2026-11-11T00:00:00Z', 'error_message': None,
+                           'credits_held': None, 'source_duration_ms': None}
+                    rows.append(row)
+                    return self.response(200, row)
+                if path.endswith('/rpc/hold_job_credits') and token == SERVICE:
+                    args = json.loads(body)
+                    row = next((row for row in rows if row['status'] == 'processing'
+                                and row['id'] == args['p_job_id'] and row['attempts'] == args['p_attempt']), None)
+                    if row is None:
+                        return self.response(200, 'stale')
+                    credits = (args['p_duration_ms'] + 59999) // 60000
+                    account = row['user_id']
+                    if balances[account] < credits:
+                        return self.response(200, 'insufficient')
+                    assert row['credits_held'] is None
+                    balances[account] -= credits
+                    row.update(credits_held=credits, source_duration_ms=args['p_duration_ms'])
+                    return self.response(200, 'held')
                 if path.endswith('/rpc/reap_stale_jobs') and token == SERVICE:
                     return self.response(200, 0)
                 if path.endswith('/rpc/claim_job') and token == SERVICE:
@@ -128,18 +155,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path != '/rest/v1/clip_jobs' or (not owner and token != SERVICE):
                     return self.response(401, {'message': 'Unauthorized'})
                 if self.command == 'POST':
-                    inserts = json.loads(body)
-                    inserts = inserts if isinstance(inserts, list) else [inserts]
-                    for insert in inserts:
-                        if insert.get('user_id') != owner or set(insert) != {'user_id', 'video_url'}:
-                            return self.response(403, {'message': 'Owner/state rejected'})
-                    created = []
-                    for insert in inserts:
-                        row = {**insert, 'id': str(uuid.uuid4()), 'status': 'pending', 'clips': [],
-                               'attempts': 0, 'created_at': '2026-11-11T00:00:00Z', 'error_message': None}
-                        rows.append(row)
-                        created.append(row)
-                    return self.response(201, created[0] if 'application/vnd.pgrst.object+json' in self.headers.get('Accept', '') else created)
+                    return self.response(403, {'message': 'Use the queue RPC'})
                 matches = [row for row in rows if token == SERVICE or row['user_id'] == owner]
                 for name, values in params.items():
                     if values[0].startswith('eq.'):

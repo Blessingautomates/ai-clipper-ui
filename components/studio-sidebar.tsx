@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { Bell, ChevronDown, Clock3, LoaderCircle, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, UserRound, X } from 'lucide-react';
+import { Bell, ChevronDown, Clock3, Coins, LoaderCircle, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, UserRound, X } from 'lucide-react';
 import { isActiveJob } from '@/lib/studio-jobs.mjs';
 import { readRailCollapsed, setRailCollapsed, subscribeToPreferences } from '@/lib/studio-preferences';
 import { Brand } from '@/components/brand';
@@ -28,6 +28,7 @@ export type HistoryEntry = {
 export type ActivityEntry = { id: number; jobId: string; message: string; timestamp: string; read: boolean };
 
 type SidebarProps = {
+  creditsRemaining: number | null;
   history: HistoryEntry[];
   loading: boolean;
   activity: ActivityEntry[];
@@ -174,8 +175,9 @@ type PanelProps = Omit<SidebarProps, 'history'> & {
   permission: keyof typeof browserStatus;
 };
 
-function SidebarPanel({ email, compact, openSection, toggleSection, filter, setFilter, loading, activity, unread, visibleHistory, historyById, permission, selectedJob, signingOut, onNewUpload, onSelectJob, onRead, onSignOut }: PanelProps) {
+function SidebarPanel({ email, compact, openSection, toggleSection, filter, setFilter, loading, activity, unread, visibleHistory, historyById, permission, selectedJob, signingOut, onNewUpload, onSelectJob, onRead, onSignOut, creditsRemaining }: PanelProps) {
   const id = useId();
+  const creditLabel = creditsRemaining === null ? 'Credits unavailable' : `${creditsRemaining} ${creditsRemaining === 1 ? 'credit' : 'credits'} remaining`;
   const showHistory = !compact && openSection === 'history';
   const showActivity = !compact && openSection === 'notifications';
   const notificationsLabel = unread ? `Notifications, ${unread} unread` : 'Notifications';
@@ -225,6 +227,10 @@ function SidebarPanel({ email, compact, openSection, toggleSection, filter, setF
       </div>
     </nav>
     <footer className="sidebar-footer">
+      <div className="sidebar-profile" title={creditLabel} aria-label={creditLabel} role="status">
+        <span className="sidebar-avatar" aria-hidden="true"><Coins size={17} /></span>
+        <span className="sidebar-text sidebar-item-label">{creditLabel}</span>
+      </div>
       <div className="sidebar-profile" title={email || 'Signed-in profile'}>
         <span className="sidebar-avatar" aria-hidden="true">{email ? email[0].toUpperCase() : <UserRound size={17} />}</span>
         <span className="sidebar-text sidebar-item-label">{email || 'Signed-in profile'}</span>

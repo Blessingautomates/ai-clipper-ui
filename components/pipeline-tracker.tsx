@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { AudioLines, Bell, Check, Cloud, Film, LoaderCircle, LockKeyhole, Sparkles } from 'lucide-react';
 import { PIPELINE_STAGES, pipelineStage, timestamp } from '@/lib/studio-jobs.mjs';
 
-type PipelineJob = { status: string; created_at?: string; processing_started_at?: string | null; stage?: string; processing_stage?: string; current_stage?: string };
+type PipelineJob = { status: string; created_at?: string; processing_started_at?: string | null; stage?: string; processing_stage?: string; current_stage?: string; credits_held?: number | null };
 const icons = [LockKeyhole, AudioLines, Sparkles, Film, Check];
 const processingActivity = [
   ['Preparing the source video'],
@@ -24,10 +24,11 @@ export function PipelineTracker({ job, subscribed, onToggleNotification }: { job
   const startedAt = Date.parse(job.processing_started_at || '') || observedAt;
   const elapsed = Math.max(0, (now - createdAt) / 1000);
   const processingSeconds = Math.max(0, (now - startedAt) / 1000);
-  const stage = pipelineStage(job, processingSeconds);
   const queued = job.status === 'pending' || job.status === 'queued';
+  const checking = !queued && job.credits_held === null;
+  const stage = checking ? { index: 0, real: true } : pipelineStage(job, processingSeconds);
   const activity = processingActivity[stage.index];
-  const activityLabel = queued ? 'Your video is queued for a worker.' : stage.real ? PIPELINE_STAGES[stage.index] : activity[Math.floor(processingSeconds / 8) % activity.length];
+  const activityLabel = queued ? 'Your video is queued for a worker.' : checking ? 'Checking video duration and available credits' : stage.real ? PIPELINE_STAGES[stage.index] : activity[Math.floor(processingSeconds / 8) % activity.length];
 
   return <div className="pipeline">
     <div className="pipeline-heading"><span><span className="live-dot" /> LIVE PIPELINE</span><span className="pipeline-time"><LoaderCircle size={13} className="spin" /> <time aria-label="Elapsed time">{timestamp(elapsed)}</time> elapsed</span></div>
@@ -43,9 +44,9 @@ export function PipelineTracker({ job, subscribed, onToggleNotification }: { job
       <div className={`equalizer ${queued ? 'waiting' : ''}`} aria-hidden="true">{Array.from({ length: 22 }, (_, i) => <i key={i} style={{ animationDelay: `${i * -0.13}s` }} />)}</div>
       <div>
         <strong key={activityLabel} className="animate-enter">{activityLabel}</strong>
-        <p>{queued ? 'Processing starts when a worker is available.' : stage.real ? 'Current worker stage' : 'Estimated stage. We’ll update this card when your clips are ready.'}</p>
+        <p>{queued ? 'Video checks start when a worker is available.' : stage.real ? 'Current worker stage' : 'Estimated stage. We’ll update this card when your clips are ready.'}</p>
       </div>
-      <span className="processing-pill">{queued ? 'Queued' : 'Processing'}</span>
+      <span className="processing-pill">{queued ? 'Queued' : checking ? 'Checking video' : 'Processing'}</span>
     </div>
     <div className="pipeline-cloud">
       <p><Cloud size={17} /> Your video processes in the cloud. You can check back anytime.</p>

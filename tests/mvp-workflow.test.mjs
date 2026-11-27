@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import vm from 'node:vm';
 import { createClient } from '@supabase/supabase-js';
+import { normalizeVideoUrl } from '../lib/video-source.mjs';
 
 const require = createRequire(import.meta.url);
 const { NextResponse } = require('next/server');
@@ -19,6 +20,7 @@ async function loadRoute(file, client, env = {}) {
     const exports = specifier === 'node:crypto' ? { randomUUID }
       : specifier === '@supabase/supabase-js' ? { createClient }
       : specifier === 'next/server' ? { NextResponse }
+      : specifier === '@/lib/video-source.mjs' ? { normalizeVideoUrl }
       : specifier === '@/lib/worker-dispatch' ? { dispatchWorker: async () => 'unconfigured' }
         : { createClient: async () => client };
     return new vm.SyntheticModule(Object.keys(exports), function () {
@@ -62,7 +64,7 @@ test(`owned ${sourceMode} → authenticated API → queue RPC → real MP4 uploa
       const result = await owner.storage.from(prepared.bucket)
         .uploadToSignedUrl(prepared.path, prepared.token, video, { contentType: 'video/mp4' });
       assert.equal(result.error, null, JSON.stringify(result.error));
-      body = { uploadPath: prepared.path, userId: 'forged-owner', status: 'completed' };
+      body = { uploadPath: prepared.path, userId: 'forged-owner', status: 'completed', framing: 'vertical' };
     }
     const { POST } = await loadRoute('../app/api/generate/route.js', owner, env);
     const generated = await POST(new Request('http://app.test/api/generate', {
@@ -73,7 +75,9 @@ test(`owned ${sourceMode} → authenticated API → queue RPC → real MP4 uploa
     const { job } = await generated.json();
     assert.equal(job.user_id, fixture.owner);
     assert.equal(job.status, 'pending');
+    assert.equal(job.framing, sourceMode === 'upload' ? 'vertical' : 'original');
     const listing = await loadRoute('../app/api/jobs/route.js', owner);
+    assert.equal((await (await listing.GET()).json()).creditsRemaining, 30);
     await fetch(fixture.url + '/fixture/process', { method: 'POST' });
     let completed;
     const deadline = Date.now() + 60000;
@@ -85,6 +89,8 @@ test(`owned ${sourceMode} → authenticated API → queue RPC → real MP4 uploa
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     assert.equal(completed?.status, 'completed', JSON.stringify(completed) + stderr);
+    assert.equal(completed.credits_held, 1);
+    assert.equal((await (await listing.GET()).json()).creditsRemaining, 29);
     assert.equal(completed.clips.length, 3);
     const endpoint = '../app/api/jobs/[jobId]/clips/[clipNumber]/route.js';
     const playback = await loadRoute(endpoint, owner);
@@ -95,6 +101,7 @@ test(`owned ${sourceMode} → authenticated API → queue RPC → real MP4 uploa
     assert.equal((await other.GET(request, args)).status, 404);
     assert.equal((await anonymous.GET(request, args)).status, 401);
     for (const clip of completed.clips) {
+      assert.deepEqual([clip.width, clip.height], sourceMode === 'upload' ? [540, 960] : [320, 180]);
       const options = { params: Promise.resolve({ jobId: job.id, clipNumber: String(clip.clip_number) }) };
       const signedResponse = await playback.GET(request, options);
       assert.equal(signedResponse.status, 200);

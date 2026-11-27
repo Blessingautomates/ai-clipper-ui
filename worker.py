@@ -732,7 +732,10 @@ def process_video_job(supabase: Any, job: dict, openai_client: Any = None) -> li
             if is_public is not False:
                 raise RuntimeError("Clip storage bucket is missing or is not private")
             source_url = resolve_source_url(supabase, url, owner, bucket_name)
-            rendered, transcript_source = build_video(source_url, Path(directory), openai_client)
+            rendered, transcript_source = build_video(
+                source_url, Path(directory), openai_client, framing=job.get("framing", "original"),
+                authorize=lambda duration: hold_job_credits(supabase, job_id, attempt, duration),
+            )
             clips = []
             for path, metadata in rendered:
                 object_path = f"{owner}/{job_id}/attempt-{attempt}/clip-{metadata['clip_number']}.mp4"
@@ -798,11 +801,36 @@ def resolve_source_url(supabase: Any, url: str, owner: str, bucket: str) -> str:
     return signed
 
 
-def build_video(url: str, workdir: Path, openai_client: Any = None):
+def hold_job_credits(supabase: Any, job_id: str, attempt: int, duration: float) -> None:
+    duration_ms = math.ceil(duration * 1000)
+    try:
+        result = supabase.rpc("hold_job_credits", {
+            "p_job_id": job_id, "p_attempt": attempt, "p_duration_ms": duration_ms,
+        }).execute().data
+    except Exception as exc:
+        raise RuntimeError("Unable to verify credits. Please try again.") from exc
+    if result == "held":
+        return
+    if result == "insufficient":
+        credits = math.ceil(duration_ms / 60000)
+        unit = "credit" if credits == 1 else "credits"
+        raise ValueError(f"Insufficient credits. This video needs {credits} {unit}.")
+    if result == "source_changed":
+        raise ValueError("The video duration changed between attempts. Please submit the video again.")
+    if result == "refunded":
+        raise ValueError("This job was already refunded. Please submit the video again.")
+    if result == "stale":
+        raise RuntimeError("This worker no longer owns the job attempt.")
+    raise RuntimeError("Unable to verify credits. Please try again.")
+
+
+def build_video(url: str, workdir: Path, openai_client: Any = None, *, framing='original', authorize=None):
     source = media.download_source(url, workdir / "source.video")
     _, _, duration = media.probe(source)
     if duration > media.MAX_SOURCE_SECONDS:
         raise ValueError("Source video exceeds the 30 minute limit")
+    if authorize is not None:
+        authorize(duration)
     if analysis_config() is not None:
         result = transcript_mod.get_transcript(url, openai_client=openai_client,
                                                workdir=str(workdir), source_path=str(source))
@@ -813,7 +841,7 @@ def build_video(url: str, workdir: Path, openai_client: Any = None):
     else:
         suggestions = media.preview_timestamps(duration)
         transcript_source = "preview"
-    return media.render_clips(source, suggestions, workdir), transcript_source
+    return media.render_clips(source, suggestions, workdir, framing, source_duration=duration), transcript_source
 
 
 def cleanup_attempt(supabase: Any, job: dict, bucket: str, paths: list[str]):

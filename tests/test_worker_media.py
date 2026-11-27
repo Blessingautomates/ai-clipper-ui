@@ -92,6 +92,20 @@ class MediaTests(unittest.TestCase):
                 checked = media.validate_mp4(downloaded, 6)
                 self.assertEqual((checked['width'], checked['height']), (320, 180))
 
+    def test_real_duration_is_metered_before_transcription_or_rendering(self):
+        queue = FakeQueue()
+        queue.row['video_url'] = self.url
+        queue.hold_result = 'insufficient'
+        with patch.object(media, 'public_target', side_effect=self.fixture_target), \
+             patch.object(worker.transcript_mod, 'get_transcript') as transcribe, \
+             patch.object(media, 'render_clips') as render, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(worker.process_video_job(queue, dict(queue.row)))
+        self.assertEqual(queue.credit_holds[0]['p_duration_ms'], 18000)
+        self.assertEqual(queue.row['status'], 'failed')
+        transcribe.assert_not_called()
+        render.assert_not_called()
+
     def test_silent_video_is_playable_without_an_audio_stream(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'silent.mp4'

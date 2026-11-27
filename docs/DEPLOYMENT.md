@@ -5,8 +5,14 @@ For the 2026-11-22 code changes, use
 The observations and verification counts below describe earlier releases.
 
 The operator reports migration 002 applied and verification completed with
-`total_jobs=0, invalid_jobs=0`. Do not repeat database audits or apply schema
-or storage migrations as part of this deployment.
+`total_jobs=0, invalid_jobs=0`. For the credit-metering release, test
+[`004_credit_metering.sql`](../migrations/004_credit_metering.sql) in an isolated
+database, then coordinate the database and application rollout. Pause the
+worker and let existing runs drain, apply 004, publish the app and updated
+worker on the configured dispatch ref, then resume the worker. Migration 004
+replaces direct inserts with the authenticated intake RPC, so schedule the
+database and web rollout together to minimize submission downtime. For a
+fresh project run 000, 002, 003 for private storage, then 004.
 
 ## Configure the target
 
@@ -111,7 +117,10 @@ provider availability. It does not inspect Vercel variables or Auth redirects.
 4. Upload a short MP4 you own. Confirm upload completes, the owned job is
    queued, worker dispatch starts, and that exact job becomes completed.
 5. Play and download each clip. Open the downloaded MP4 and check that its
-   selected timestamps match the source. Repeat with an owned direct video URL.
+   selected timestamps match the source. Repeat with an owned direct video URL
+   and an accessible YouTube video. Select vertical framing and check that the
+   downloaded file is 540 × 960. Verify that the dashboard shows a 30-credit
+   starter balance and that a video consumes one credit per started minute.
 6. With AI credentials configured, submit spoken video and confirm timed
    transcription and AI selection complete; preview-only success does not
    prove those provider integrations work.

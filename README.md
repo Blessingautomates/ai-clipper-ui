@@ -3,8 +3,10 @@
 Next.js 16 / React 19 frontend and APIs, Supabase authentication and job queue,
 and a Python / FFmpeg worker dispatched through GitHub Actions.
 
-The dashboard accepts direct public video URLs (up to 256 MB) and private MP4
-uploads (up to 100 MB, subject to the existing bucket's limit), up to 30 minutes.
+The dashboard accepts individual YouTube videos, direct public video URLs
+(up to 256 MB), and private MP4 uploads (up to 100 MB, subject to the existing
+bucket's limit). Sources can be up to 30 minutes. Choose original aspect ratio
+or a 9:16 center crop in the upload studio.
 The worker renders up to three browser-compatible H.264/AAC MP4s, verifies them
 by decoding, and uploads them to private storage. Owners can play and download
 clips through five-minute signed links.
@@ -12,14 +14,15 @@ clips through five-minute signed links.
 With an OpenAI key (or another analysis provider plus an OpenAI Whisper key), the worker
 transcribes downloaded audio and selects clips from timed speech. Without
 analysis credentials, it renders explicitly labelled preview selections.
-YouTube page ingestion, burned-in subtitles, and vertical reframing are not
-implemented in this release.
+YouTube downloads use yt-dlp with Node 22 for JavaScript challenges and require
+a finished video with a downloadable single-file format. Availability depends
+on YouTube and the worker's network. The studio also shows remaining credits.
 
-The reconciliation migration has been applied according to the operator's
-reported verification result: `total_jobs=0, invalid_jobs=0`. Deployment work
-does not require repeating database audits or changing the Supabase schema.
-Private storage configuration and live deployment acceptance remain to be
-confirmed; the SQL files are historical/preparation references.
+The first balance lookup or submission grants 30 credits per account. The
+worker verifies source duration and holds one credit per started minute before
+transcription, analysis, or rendering. A failed job automatically refunds any
+hold. A submitted video with a nonzero but insufficient balance receives its
+failure message after the duration check.
 
 ## Local setup
 
@@ -66,6 +69,8 @@ python3 worker.py --url 'https://YOUR-HOST/owned-video.mp4' --render-dir /tmp/cl
 
 ## Deployment
 
+Apply [migration 004](migrations/004_credit_metering.sql) after 002 as part of
+the coordinated app and worker release described in the deployment checklist.
 Follow [the application deployment checklist](docs/DEPLOYMENT.md).
 The current [local audit and exact go-live setup](docs/LOCAL_AUDIT_AND_GO_LIVE.md)
 documents provider selection, Auth, existing-project checks, and fresh-project SQL.

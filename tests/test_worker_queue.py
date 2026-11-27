@@ -20,6 +20,13 @@ class FakeQueue:
         self.payloads = []
         self.storage = FakeStorage()
         self.selecting = False
+        self.credit_holds = []
+        self.hold_result = 'held'
+
+    def rpc(self, name, params):
+        assert name == 'hold_job_credits'
+        self.credit_holds.append(params)
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=self.hold_result))
 
     def table(self, name):
         assert name == "clip_jobs"
@@ -76,7 +83,8 @@ class FakeStorage:
 class WorkerQueueTests(unittest.TestCase):
     def process(self, queue, analysis):
         claimed = dict(queue.row)
-        def build(*_):
+        def build(*_, **options):
+            options['authorize'](60.001)
             clips = analysis()
             return [(path, {**clip, 'clip_number': index}) for index, clip in enumerate(clips, 1)], 'youtube_captions'
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), \
@@ -94,6 +102,15 @@ class WorkerQueueTests(unittest.TestCase):
         self.assertEqual(queue.row["status"], "completed")
         self.assertEqual(queue.row["clips"], completed)
         self.assertEqual(queue.row["transcript_source"], "youtube_captions")
+        self.assertEqual(queue.credit_holds, [{'p_job_id': queue.row['id'], 'p_attempt': 1, 'p_duration_ms': 60001}])
+
+    def test_unaffordable_video_fails_with_cost_before_analysis(self):
+        queue = FakeQueue()
+        queue.hold_result = 'insufficient'
+        self.assertIsNone(self.process(queue, lambda: self.fail('Video must not enter analysis')))
+        self.assertEqual(queue.row['status'], 'failed')
+        self.assertIn('2 credits', queue.row['error_message'])
+        self.assertFalse(queue.storage.objects)
 
     def test_late_result_cannot_overwrite_reclaimed_attempt(self):
         queue = FakeQueue()

@@ -5,7 +5,7 @@ export async function POST(request) {
   return generate({
     json: async () => {
       const body = await request.json();
-      return { videoUrl: body?.videoUrl ?? body?.url };
+      return { videoUrl: body?.videoUrl ?? body?.url, uploadPath: body?.uploadPath, framing: body?.framing };
     },
   });
 }

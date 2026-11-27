@@ -13,6 +13,7 @@ const runtimeRequire = process.env.CLIP_JOBS_TEST_RUNTIME
 const { PGlite } = runtimeRequire('@electric-sql/pglite');
 const migration = await readFile(new URL('../migrations/002_clip_jobs_reconciliation.sql', import.meta.url), 'utf8');
 const bootstrap = await readFile(new URL('../migrations/000_fresh_clip_jobs.sql', import.meta.url), 'utf8');
+const metering = await readFile(new URL('../migrations/004_credit_metering.sql', import.meta.url), 'utf8');
 const verification = await readFile(new URL('../docs/002_clip_jobs_verification.sql', import.meta.url), 'utf8');
 const ownerA = '00000000-0000-0000-0000-000000000001';
 const ownerB = '00000000-0000-0000-0000-000000000002';
@@ -67,6 +68,107 @@ async function verify(db) {
     }
   }
 }
+
+test('metering preserves legacy jobs and initializes one private starter grant per account', async () => {
+  const db = await baseline();
+  try {
+    await db.exec(migration);
+    const existing = await asRole(db, 'authenticated', ownerA, `INSERT INTO public.clip_jobs (user_id, video_url)
+      VALUES ($1, 'https://example.com/legacy.mp4') RETURNING id`, [ownerA]);
+    const id = existing.rows[0].id;
+    await asRole(db, 'service_role', null, `UPDATE public.clip_jobs SET status = 'completed' WHERE id = $1`, [id]);
+    await db.exec(metering);
+    const newcomer = '00000000-0000-0000-0000-000000000003';
+    await db.query('INSERT INTO auth.users VALUES ($1)', [newcomer]);
+    for (const owner of [ownerA, ownerA, newcomer]) {
+      const balance = await asRole(db, 'authenticated', owner, 'SELECT public.get_credit_balance() AS credits');
+      assert.equal(balance.rows[0].credits, 30);
+    }
+    const legacy = await db.query('SELECT status, framing, credits_held, source_duration_ms FROM public.clip_jobs WHERE id = $1', [id]);
+    assert.deepEqual(legacy.rows, [{ status: 'completed', framing: 'original', credits_held: null, source_duration_ms: null }]);
+    const ledger = await asRole(db, 'authenticated', ownerA, 'SELECT user_id, reason, delta_credits, reference_id FROM public.credit_ledger');
+    assert.deepEqual(ledger.rows, [{ user_id: ownerA, reason: 'initial_grant', delta_credits: 30, reference_id: ownerA }]);
+    assert.deepEqual((await asRole(db, 'authenticated', ownerB, 'SELECT * FROM public.user_balances')).rows, []);
+    await assert.rejects(asRole(db, 'anon', null, 'SELECT public.get_credit_balance()'), { code: '42501' });
+    await assert.rejects(asRole(db, 'authenticated', ownerA, 'SELECT public.initialize_credit_balance($1)', [ownerB]), { code: '42501' });
+    await assert.rejects(asRole(db, 'authenticated', ownerA, 'UPDATE public.user_balances SET credits_remaining = 300'), { code: '42501' });
+    await assert.rejects(asRole(db, 'authenticated', ownerA, `INSERT INTO public.clip_jobs (user_id, video_url)
+      VALUES ($1, 'https://example.com/bypass')`, [ownerA]), { code: '42501' });
+    await assert.rejects(asRole(db, 'authenticated', ownerA, 'SELECT public.hold_job_credits($1, 1, 1)', [id]), { code: '42501' });
+    await assert.rejects(asRole(db, 'authenticated', ownerA, `SELECT public.queue_credit_job('https://example.com/a', 'square')`), { code: '22023' });
+  } finally { await db.close(); }
+});
+
+test('attempt-scoped holds round up and terminal failures refund exactly once', async () => {
+  const db = await baseline();
+  try {
+    await db.exec(migration);
+    await db.exec(metering);
+    const worker = (sql, params) => asRole(db, 'service_role', null, sql, params);
+    const owner = (sql, params) => asRole(db, 'authenticated', ownerA, sql, params);
+    const enqueue = async () => (await owner(`SELECT * FROM public.queue_credit_job('https://example.com/clip.mp4', 'vertical')`)).rows[0];
+    const claim = async (job) => assert.equal((await worker('SELECT id FROM public.claim_job()')).rows[0].id, job.id);
+    const remaining = async () => (await owner('SELECT public.get_credit_balance() AS credits')).rows[0].credits;
+    const hold = async (job, attempt, duration) => (await worker('SELECT public.hold_job_credits($1, $2, $3) AS result', [job.id, attempt, duration])).rows[0].result;
+    const status = (job, next) => worker('UPDATE public.clip_jobs SET status = $2, processing_started_at = NULL WHERE id = $1', [job.id, next]);
+    const reap = async (job, maxAttempts) => {
+      await worker("UPDATE public.clip_jobs SET processing_started_at = now() - interval '1 hour' WHERE id = $1", [job.id]);
+      assert.equal((await worker("SELECT public.reap_stale_jobs(interval '30 minutes', $1) AS count", [maxAttempts])).rows[0].count, 1);
+    };
+
+    const completed = await enqueue();
+    assert.equal(completed.framing, 'vertical');
+    assert.equal(await remaining(), 30);
+    await claim(completed);
+    assert.equal(await hold(completed, 1, 60000), 'held');
+    await status(completed, 'completed');
+    assert.equal(await remaining(), 29);
+
+    const retried = await enqueue();
+    await claim(retried);
+    assert.equal(await hold(retried, 1, 60001), 'held');
+    assert.equal(await hold(retried, 1, 60001), 'held');
+    assert.equal(await remaining(), 27);
+    await reap(retried, 2);
+    assert.equal(await remaining(), 27);
+    await claim(retried);
+    assert.equal(await hold(retried, 1, 60001), 'stale');
+    assert.equal(await hold(retried, 2, 120001), 'source_changed');
+    assert.equal(await hold(retried, 2, 60001), 'held');
+    await reap(retried, 2);
+    assert.equal(await remaining(), 29);
+    await status(retried, 'failed');
+    assert.equal(await remaining(), 29);
+
+    const failed = await enqueue();
+    await claim(failed);
+    await assert.rejects(hold(failed, 1, 1800001), { code: '22023' });
+    assert.equal(await hold(failed, 1, 1), 'held');
+    await status(failed, 'failed');
+    assert.equal(await remaining(), 29);
+
+    const unaffordable = await enqueue();
+    await claim(unaffordable);
+    assert.equal(await hold(unaffordable, 1, 1800000), 'insufficient');
+    await status(unaffordable, 'failed');
+    assert.equal(await remaining(), 29);
+
+    const last = await enqueue();
+    await claim(last);
+    assert.equal(await hold(last, 1, 1740000), 'held');
+    await status(last, 'completed');
+    assert.equal(await remaining(), 0);
+    await assert.rejects(enqueue(), { code: 'PT402' });
+    assert.deepEqual((await owner('SELECT job_id, delta_credits, reason FROM public.credit_ledger ORDER BY reason, delta_credits, job_id')).rows, [
+      { job_id: null, delta_credits: 30, reason: 'initial_grant' },
+      { job_id: last.id, delta_credits: -29, reason: 'job_hold' },
+      { job_id: retried.id, delta_credits: -2, reason: 'job_hold' },
+      ...[completed.id, failed.id].sort().map((job_id) => ({ job_id, delta_credits: -1, reason: 'job_hold' })),
+      { job_id: failed.id, delta_credits: 1, reason: 'job_refund' },
+      { job_id: retried.id, delta_credits: 2, reason: 'job_refund' },
+    ]);
+  } finally { await db.close(); }
+});
 
 test('audited empty baseline reconciles, verifies, and reruns', async () => {
   const db = await baseline();

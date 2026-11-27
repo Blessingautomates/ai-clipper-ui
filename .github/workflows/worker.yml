@@ -39,6 +39,12 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
+      - name: Set up JavaScript runtime for YouTube extraction
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
       - name: Install FFmpeg & Python Dependencies
         run: |
           sudo apt-get update

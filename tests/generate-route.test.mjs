@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
+import { normalizeVideoUrl } from '../lib/video-source.mjs';
 
 // Evaluate the actual route modules with local auth/database substitutes.
 // Neither module can access the network or real environment credentials here.
@@ -16,7 +17,12 @@ async function loadRoute(path, client) {
     }
     if (specifier === '@/lib/worker-dispatch') {
       return new vm.SyntheticModule(['dispatchWorker'], function () {
-        this.setExport('dispatchWorker', async () => 'dispatched');
+        this.setExport('dispatchWorker', async () => { client.dispatches += 1; return 'dispatched'; });
+      }, { context });
+    }
+    if (specifier === '@/lib/video-source.mjs') {
+      return new vm.SyntheticModule(['normalizeVideoUrl'], function () {
+        this.setExport('normalizeVideoUrl', normalizeVideoUrl);
       }, { context });
     }
     if (specifier === 'next/server') {
@@ -38,22 +44,19 @@ function clientFor({ user = { id: 'verified-owner' }, authError = null, dbError 
   const inserted = [];
   const inspected = [];
   return {
-    inserted, inspected,
+    inserted, inspected, dispatches: 0,
     storage: { from: (bucket) => ({ info: async (path) => {
       inspected.push({ bucket, path });
       return { data: fileInfo, error: storageError };
     } }) },
     auth: { getUser: async () => ({ data: { user }, error: authError }) },
-    from(table) {
-      assert.equal(table, 'clip_jobs');
-      return {
-        insert(rows) {
-          inserted.push(JSON.parse(JSON.stringify(rows)));
-          return { select: () => ({ single: async () => ({
-            data: { id: 'job-id', ...rows[0], status: 'pending', clips: [] }, error: dbError,
-          }) }) };
-        },
-      };
+    rpc(name, args) {
+      assert.equal(name, 'queue_credit_job');
+      inserted.push(JSON.parse(JSON.stringify(args)));
+      return { single: async () => ({
+        data: { id: 'job-id', user_id: user.id, video_url: args.p_video_url, framing: args.p_framing, status: 'pending' },
+        error: dbError,
+      }) };
     },
   };
 }
@@ -75,23 +78,46 @@ test('anonymous or invalid sessions cannot insert a job', async () => {
 test('verified owner replaces forged userId; worker-owned state is omitted', async () => {
   const { response, client } = await generate({
     videoUrl: 'https://example.com/video ', userId: 'another-owner',
-    status: 'completed', clips: [{ stolen: true }], attempts: 99,
+    status: 'completed', clips: [{ stolen: true }], attempts: 99, source_duration_ms: 1, credits_held: 0,
   });
   assert.equal(response.status, 200);
-  assert.deepEqual(client.inserted, [[{
-    user_id: 'verified-owner', video_url: 'https://example.com/video',
-  }]]);
+  assert.deepEqual(client.inserted, [{ p_video_url: 'https://example.com/video', p_framing: 'original' }]);
   assert.equal(response.body.job.id, 'job-id');
+  assert.equal(response.body.job.user_id, 'verified-owner');
 });
 
 test('invalid inputs do not insert jobs', async () => {
   for (const body of [null, {}, { videoUrl: '' }, { videoUrl: 123 }, { videoUrl: 'file:///video' },
-    { videoUrl: 'https://' }, { videoUrl: 'https://user:password@example.com/video' },
-    { videoUrl: 'https://www.youtube.com/watch?v=fixture' }, { videoUrl: 'https://youtu.be/fixture' }]) {
+    { videoUrl: 'https://' }, { videoUrl: 'https:example.com/video' }, { videoUrl: 'https://user:password@example.com/video' },
+    { videoUrl: 'https://www.youtube.com/watch?v=fixture' }, { videoUrl: 'https://youtu.be/fixture' },
+    { videoUrl: 'https://www.youtube.com/playlist?list=example' },
+    { videoUrl: 'https://www.youtube.com/@example?v=dQw4w9WgXcQ' },
+    { videoUrl: 'https://youtu.be/dQw4w9WgXcQ/extra' },
+    { videoUrl: 'https://www.youtube.com:80/watch?v=dQw4w9WgXcQ' },
+    { videoUrl: 'https://example.com/video', framing: null },
+    { videoUrl: 'https://example.com/video', framing: 'square' }]) {
     const { response, client } = await generate(body);
     assert.equal(response.status, 400);
     assert.equal(client.inserted.length, 0);
   }
+});
+
+test('single YouTube video variants normalize to a watch URL and preserve vertical framing', async () => {
+  for (const videoUrl of ['https://youtu.be/dQw4w9WgXcQ?si=ignored',
+    'https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=ignored',
+    'https://www.youtube.com/shorts/dQw4w9WgXcQ', 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ']) {
+    const { response, client } = await generate({ videoUrl, framing: 'vertical' });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.job.framing, 'vertical');
+    assert.deepEqual(client.inserted, [{ p_video_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', p_framing: 'vertical' }]);
+  }
+});
+
+test('an empty balance blocks submission without dispatch', async () => {
+  const { response, client } = await generate({ videoUrl: 'https://example.com/video' }, { dbError: { code: 'PT402' } });
+  assert.equal(response.status, 402);
+  assert.match(response.body.error, /no credits remaining/i);
+  assert.equal(client.dispatches, 0);
 });
 
 test('malformed JSON returns 400 without an insert', async () => {
@@ -133,7 +159,7 @@ test('uploaded source ownership and object metadata are verified before queue in
   const { response, client } = await generate({ uploadPath: path, userId: 'forged' });
   assert.equal(response.status, 200);
   assert.deepEqual(client.inspected, [{ bucket: 'clips', path }]);
-  assert.equal(client.inserted[0][0].video_url, 'https://storage.example/storage/v1/object/clips/' + path);
+  assert.equal(client.inserted[0].p_video_url, 'https://storage.example/storage/v1/object/clips/' + path);
   for (const uploadPath of [path.replace('verified-owner', 'another-owner'), path + '/../other.mp4', null, 12]) {
     const { response, client } = await generate({ uploadPath });
     assert.equal(response.status, 400);

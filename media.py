@@ -1,4 +1,4 @@
-"""Bounded direct-URL download and local-only FFmpeg rendering for the MVP."""
+"""Bounded video ingestion and local-only FFmpeg rendering."""
 from __future__ import annotations
 
 import contextlib
@@ -8,15 +8,98 @@ import ipaddress
 import json
 import math
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
 import time
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
 MAX_SOURCE_SECONDS = 30 * 60
 JOB_BUDGET_SECONDS = 20 * 60
+YOUTUBE_DOMAINS = ('youtube.com', 'youtube-nocookie.com', 'youtu.be')
+YOUTUBE_HOSTS = frozenset((*YOUTUBE_DOMAINS, 'www.youtube.com', 'm.youtube.com',
+                           'music.youtube.com', 'www.youtube-nocookie.com'))
+YOUTUBE_ID = r'[A-Za-z0-9_-]{11}'
+
+
+class YouTubeSourceError(ValueError):
+    pass
+
+
+def canonical_youtube_url(url):
+    parsed = urlsplit(url)
+    host = (parsed.hostname or '').removesuffix('.')
+    if not any(host == domain or host.endswith('.' + domain) for domain in YOUTUBE_DOMAINS):
+        return None
+    default_port = 443 if parsed.scheme == 'https' else 80
+    if host in YOUTUBE_HOSTS and parsed.scheme in ('http', 'https') and not parsed.username \
+            and not parsed.password and parsed.port in (None, default_port):
+        if host == 'youtu.be':
+            match = re.fullmatch(rf'/({YOUTUBE_ID})/?', parsed.path)
+        elif parsed.path == '/watch':
+            candidate = parse_qs(parsed.query, keep_blank_values=True).get('v', [''])[0]
+            match = re.fullmatch(rf'({YOUTUBE_ID})', candidate)
+        else:
+            match = re.fullmatch(rf'/(?:shorts|embed|live|v)/({YOUTUBE_ID})/?', parsed.path)
+        if match:
+            return f'https://www.youtube.com/watch?v={match[1]}'
+    raise YouTubeSourceError('Use a link to a single YouTube video.')
+
+
+def download_youtube(url, destination: Path):
+    from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError
+
+    deadline = time.monotonic() + 300
+
+    def check_metadata(info, *, incomplete):
+        if info.get('live_status') in ('is_live', 'is_upcoming', 'post_live') or info.get('is_live'):
+            raise YouTubeSourceError('Use a finished YouTube video. Live streams and premieres are unsupported.')
+        if incomplete:
+            return
+        duration = info.get('duration')
+        if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+            raise YouTubeSourceError('Could not verify the YouTube video duration.')
+        if duration > MAX_SOURCE_SECONDS:
+            raise YouTubeSourceError('YouTube video exceeds the 30 minute limit.')
+
+    def check_progress(progress):
+        if time.monotonic() > deadline:
+            raise YouTubeSourceError('YouTube download exceeded five minutes.')
+        if max((progress.get(field) or 0 for field in ('downloaded_bytes', 'total_bytes'))) > MAX_SOURCE_BYTES:
+            raise YouTubeSourceError('YouTube video exceeds the 256 MB limit.')
+
+    class QuietLogger:
+        def debug(self, _message):
+            pass
+
+        warning = error = debug
+
+    filters = f'[protocol=https][height<=720][filesize<=?{MAX_SOURCE_BYTES}]'
+    options = {
+        'allowed_extractors': ['Youtube'], 'noplaylist': True,
+        'format': f'best[ext=mp4]{filters}/best{filters}',
+        'outtmpl': str(destination), 'max_filesize': MAX_SOURCE_BYTES,
+        'match_filter': check_metadata, 'progress_hooks': [check_progress],
+        'socket_timeout': 20, 'retries': 1, 'extractor_retries': 1,
+        'quiet': True, 'noprogress': True, 'logger': QuietLogger(),
+        'js_runtimes': {'node': {}},
+    }
+    try:
+        with YoutubeDL(options) as downloader:
+            downloader.extract_info(url, ie_key='Youtube')
+    except DownloadError:
+        raise YouTubeSourceError(
+            'Could not download this YouTube video. It may be unavailable, private, restricted, '
+            'blocked by YouTube, or missing a supported video format. Try a public video or upload an MP4.'
+        ) from None
+    if not destination.is_file() or destination.stat().st_size == 0:
+        raise YouTubeSourceError('No downloadable YouTube video within the 256 MB limit was found.')
+    if destination.stat().st_size > MAX_SOURCE_BYTES:
+        raise YouTubeSourceError('YouTube video exceeds the 256 MB limit.')
+    return destination
 
 
 @contextlib.contextmanager
@@ -49,9 +132,11 @@ def public_target(url):
 def download_source(url, destination: Path):
     """No proxies; pin each connection to its checked IP, retaining TLS SNI.
 
-    Validate every redirect too. HTML pages/YouTube extraction are deliberately
-    outside this first direct-file path; FFmpeg never receives a remote URL.
+    Validate every direct-URL redirect too. FFmpeg receives only local files.
     """
+    youtube_url = canonical_youtube_url(url)
+    if youtube_url:
+        return download_youtube(youtube_url, destination)
     deadline = time.monotonic() + 300
     for _ in range(6):
         parsed, address, port = public_target(url)
@@ -127,10 +212,19 @@ def preview_timestamps(duration):
     } for index in range(count)]
 
 
-def render_clips(source: Path, suggestions, workdir: Path):
-    _, _, source_duration = probe(source)
+def render_clips(source: Path, suggestions, workdir: Path, framing='original', *, source_duration=None):
+    if source_duration is None:
+        _, _, source_duration = probe(source)
     if source_duration > MAX_SOURCE_SECONDS:
         raise ValueError('Source video exceeds the 30 minute limit')
+    filters = 'scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1'
+    if framing == 'vertical':
+        # Center-crop using the displayed aspect ratio, including anamorphic sources.
+        sar = 'if(gt(sar,0),sar,1)'
+        filters = (f"crop=w='max(2,trunc(min(iw,ih*9/16/{sar})/2)*2)'"
+                   f":h='max(2,trunc(min(ih,iw*{sar}*16/9)/2)*2)',scale=540:960,setsar=1")
+    elif framing != 'original':
+        raise ValueError('Unsupported clip framing')
     chosen = sorted(suggestions, key=lambda c: -(c.get('virality_score') or 0))[:3]
     rendered = []
     for index, suggestion in enumerate(chosen, 1):
@@ -142,7 +236,7 @@ def render_clips(source: Path, suggestions, workdir: Path):
         run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
              '-ss', f'{start:.3f}', '-i', str(source), '-t', f'{end - start:.3f}',
              '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn',
-             '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1',
+             '-vf', filters,
              '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
              '-threads', '2', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
              '-map_metadata', '-1', str(output)], timeout=240)

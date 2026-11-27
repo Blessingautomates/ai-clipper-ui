@@ -16,7 +16,7 @@ export default function HomePage() {
           <p>Your long videos are full of great moments. Turn them into up to three attention-grabbing MP4 clips with AI that finds the hook and makes the cut.</p>
           <div className="hero-actions"><Link href="/login?mode=signup" className="button button-primary">Open your studio <ArrowRight size={18} /></Link><a href="#how-it-works" className="button button-outline"><Clapperboard size={17} /> See how it works</a></div>
           <div className="hero-limits"><span><Check size={14} /> MP4 uploads up to 100 MB</span><span><Check size={14} /> Direct video URLs</span><span><Check size={14} /> Up to 30 minutes</span></div>
-          <p className="hero-note">Direct file URLs support up to 256 MB. No YouTube page links.</p>
+          <p className="hero-note">Supports YouTube and direct video links up to 256 MB.</p>
         </div>
         <StudioDemo />
       </section>

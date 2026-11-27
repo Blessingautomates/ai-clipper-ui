@@ -39,6 +39,7 @@ function clientFor({ user = { id: owner }, job, dbError, signError } = {}) {
   return {
     filters, selections, signed,
     auth: { getUser: async () => ({ data: { user }, error: null }) },
+    rpc: async (name) => { assert.equal(name, 'get_credit_balance'); return { data: 27, error: null }; },
     from: (name) => { assert.equal(name, 'clip_jobs'); return query; },
     storage: { from: (bucket) => ({ createSignedUrl: async (objectPath, expires, options) => {
       signed.push({ bucket, objectPath, expires, options: JSON.parse(JSON.stringify(options)) });
@@ -60,13 +61,16 @@ test('job list requires authentication and explicitly filters by verified owner'
   assert.equal((await anonymousRoute.GET()).status, 401);
   assert.equal(anonymous.filters.length, 0);
   const startedAt = '2026-11-11T00:00:00Z';
-  const client = clientFor({ job: { id: jobId, user_id: owner, status: 'processing', processing_started_at: startedAt } });
+  const client = clientFor({ job: { id: jobId, user_id: owner, status: 'processing', processing_started_at: startedAt, framing: 'vertical' } });
   const { GET } = await route('../app/api/jobs/route.js', client);
   const response = await GET();
   assert.equal(response.status, 200);
   assert.deepEqual(client.filters, [['user_id', owner]]);
   assert.ok(client.selections[0].split(',').includes('processing_started_at'));
   assert.equal(response.body.jobs[0].processing_started_at, startedAt);
+  assert.ok(client.selections[0].split(',').includes('framing'));
+  assert.equal(response.body.jobs[0].framing, 'vertical');
+  assert.equal(response.body.creditsRemaining, 27);
   assert.equal(response.headers['Cache-Control'], 'private, no-store');
 });
 

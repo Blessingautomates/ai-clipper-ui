@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { dispatchWorker } from '@/lib/worker-dispatch';
+import { normalizeVideoUrl } from '@/lib/video-source.mjs';
 
 export async function POST(request) {
   try {
@@ -16,6 +17,10 @@ export async function POST(request) {
       body = await request.json();
     } catch {
       return NextResponse.json({ error: 'Invalid JSON request' }, { status: 400 });
+    }
+    const framing = body?.framing === undefined ? 'original' : body.framing;
+    if (!['original', 'vertical'].includes(framing)) {
+      return NextResponse.json({ error: 'Choose Original or 9:16 Vertical framing.' }, { status: 400 });
     }
     let videoUrl = body?.videoUrl;
     if (body?.uploadPath !== undefined) {
@@ -35,36 +40,20 @@ export async function POST(request) {
       videoUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL.replace(/\/$/, '')}/storage/v1/object/${bucket}/${path}`;
     }
 
-    let parsed;
     try {
-      parsed = typeof videoUrl === 'string' && new URL(videoUrl.trim());
-    } catch { /* handled below */ }
-    if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || videoUrl.length > 4096) {
-      return NextResponse.json(
-        { error: 'Please provide a valid video URL (e.g. https://...)' },
-        { status: 400 }
-      );
-    }
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    if (host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com')
-        || host === 'youtube-nocookie.com' || host.endsWith('.youtube-nocookie.com')) {
-      return NextResponse.json({ error: 'YouTube pages are not supported. Upload an MP4 or use a direct video file URL.' }, { status: 400 });
+      videoUrl = normalizeVideoUrl(videoUrl);
+    } catch (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
-    // Ownership comes from the verified cookie session. Only these two columns
-    // are insertable by authenticated; queue state uses database defaults.
-    const { data, error } = await supabase
-      .from('clip_jobs')
-      .insert([
-        {
-          user_id: user.id,
-          video_url: videoUrl.trim(),
-        },
-      ])
-      .select()
-      .single();
+    const { data, error } = await supabase.rpc('queue_credit_job', {
+      p_video_url: videoUrl, p_framing: framing,
+    }).single();
 
     if (error) {
+      if (error.code === 'PT402') {
+        return NextResponse.json({ error: 'You have no credits remaining. Video processing requires 1 credit per started minute.' }, { status: 402 });
+      }
       console.error('Database insertion error:', error);
       return NextResponse.json(
         { error: 'Failed to create video processing job' },
@@ -75,7 +64,7 @@ export async function POST(request) {
     const workerDispatch = await dispatchWorker();
     return NextResponse.json({
       success: true,
-      message: 'Video job queued successfully',
+      message: 'Video submitted for duration and credit checks',
       job: data,
       workerDispatch,
     }, { headers: { 'Cache-Control': 'private, no-store' } });
