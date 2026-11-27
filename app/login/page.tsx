@@ -1,12 +1,13 @@
 'use client';
 
 import { Suspense, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, LoaderCircle, ShieldCheck, Sparkles } from 'lucide-react';
 import { Brand } from '@/components/brand';
 import { ThemeToggle } from '@/components/theme-toggle';
+import { errorMessage, readResponse } from '@/lib/studio-api';
 
 export default function LoginPage() {
   return <Suspense fallback={<div className="auth-loading" role="status"><LoaderCircle className="spin" /> Opening your studio…</div>}><LoginForm /></Suspense>;
@@ -23,7 +24,6 @@ function LoginForm() {
   const [message, setMessage] = useState<string | null>(null);
   const [dismissCallbackError, setDismissCallbackError] = useState(false);
 
-  const router = useRouter();
   const callbackError = params.get('error');
   const visibleError = error || (!dismissCallbackError && (callbackError === 'missing_code'
     || callbackError === 'invalid_link' ? 'Sign-in link is missing or expired. Please sign in again.'
@@ -57,33 +57,18 @@ function LoginForm() {
     setMessage(null);
 
     try {
-      const supabase = createClient();
-      if (isSignUp) {
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
-          },
-        });
-        if (error) throw error;
-        if (data.session) {
-          router.push('/dashboard');
-          router.refresh();
-        } else {
-          setMessage('Check your inbox for an account confirmation link.');
-        }
+      const data = await readResponse(await fetch(isSignUp ? '/api/auth/signup' : '/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      }));
+      if (data.confirmationRequired) {
+        setMessage('Check your inbox for an account confirmation link.');
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
-        if (error) throw error;
-        router.push('/dashboard');
-        router.refresh();
+        window.location.replace('/dashboard');
       }
     } catch (err) {
-      setError((err instanceof Error && err.message) || 'Authentication failed');
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }

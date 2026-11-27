@@ -1,6 +1,10 @@
 import { createClient } from '@/utils/supabase/server';
 import { NextResponse } from 'next/server';
 
+function redirectAfterAuth(url) {
+  return NextResponse.redirect(url, { headers: { 'Cache-Control': 'private, no-store' } });
+}
+
 // Handles both the Google OAuth redirect and the email-confirmation link.
 // Both arrive here with a `code` that must be exchanged for a session.
 //
@@ -17,7 +21,7 @@ export async function GET(request) {
   const next = requestUrl.searchParams.get('next') || '/dashboard';
 
   if (!code && !(tokenHash && ['email', 'signup'].includes(type))) {
-    return NextResponse.redirect(
+    return redirectAfterAuth(
       new URL('/login?error=missing_code', request.url)
     );
   }
@@ -27,9 +31,9 @@ export async function GET(request) {
     const { error } = code
       ? await supabase.auth.exchangeCodeForSession(code)
       : await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
-    if (error) return NextResponse.redirect(new URL('/login?error=invalid_link', requestUrl));
+    if (error) return redirectAfterAuth(new URL('/login?error=invalid_link', requestUrl));
   } catch {
-    return NextResponse.redirect(new URL('/login?error=unavailable', requestUrl));
+    return redirectAfterAuth(new URL('/login?error=unavailable', requestUrl));
   }
 
   // Validate the parsed origin: URL parsing can normalize backslashes and
@@ -43,5 +47,5 @@ export async function GET(request) {
   } catch {
     // Malformed destinations use the default dashboard redirect.
   }
-  return NextResponse.redirect(redirectUrl);
+  return redirectAfterAuth(redirectUrl);
 }

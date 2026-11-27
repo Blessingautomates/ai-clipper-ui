@@ -55,7 +55,7 @@ svg { flex-shrink: 0; }
 .nav-actions a:not(.button):hover { color: var(--accent); }
 .live-dot { display: inline-block; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px #e11d4810; animation: dot-pulse 2.4s ease-in-out infinite; }
 .live-dot.green { background: var(--green); box-shadow: 0 0 0 4px #10b98112; }
-.hero { display: grid; grid-template-columns: .9fr 1.1fr; gap: 55px; align-items: center; padding-block: 75px 65px; }
+.hero { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 55px; align-items: center; padding-block: 75px 65px; }
 .hero-copy { min-width: 0; }
 .hero-eyebrow { font-size: 9px; letter-spacing: 1.4px; }
 .hero h1 { font-size: clamp(54px, 5.8vw, 82px); line-height: .99; letter-spacing: -5px; font-weight: 850; margin: 26px 0; }
@@ -171,11 +171,11 @@ svg { flex-shrink: 0; }
 .alert-error { color: #b2193e; background: #fff0f3; border-color: #f7cdd8; }
 .alert-success { color: #087b59; background: #effcf6; border-color: #c7f0df; }
 .alert svg { margin-top: 2px; }
-.auth-page { min-height: 100vh; display: flex; flex-direction: column; }
+.auth-page { min-height: 100dvh; display: flex; flex-direction: column; }
 .auth-header { display: flex; align-items: center; justify-content: space-between; padding-block: 26px; gap: 16px; }
 .back-link { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--muted); }
 .back-link:hover { color: var(--accent); }
-.auth-shell { display: grid; grid-template-columns: 1fr 450px; align-items: center; gap: 80px; max-width: 1050px; flex: 1; padding-block: 35px; }
+.auth-shell { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 450px); align-items: center; gap: 80px; max-width: 1050px; flex: 1; padding-block: 35px; }
 .auth-story h1 { font-size: 58px; font-weight: 850; letter-spacing: -3px; line-height: 1.08; margin-block: 22px; }
 .auth-story h1 span, .auth-story h1 em { color: var(--accent); }
 .auth-story h1 em { font-family: Georgia, serif; font-weight: 500; }
@@ -213,7 +213,7 @@ svg { flex-shrink: 0; }
 .studio-stats { display: flex; gap: 30px; }
 .studio-stats > div { border-left: 1px solid #eadce3; padding-left: 23px; }
 .studio-stats strong { display: block; font-size: 31px; font-weight: 800; letter-spacing: -1.5px; }
-.studio-stats > div:last-child strong { color: #087b59; }
+.studio-ready-count strong { color: #087b59; }
 .studio-stats span { display: block; font-size: 10px; color: var(--muted); margin-top: 4px; }
 .upload-studio { background: white; border: 1px solid var(--border); border-radius: 15px; box-shadow: 0 5px 20px #71314804; margin-bottom: 20px; overflow: hidden; }
 .upload-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 21px 27px; border-bottom: 1px solid var(--border); }
@@ -362,7 +362,7 @@ svg { flex-shrink: 0; }
 @media (max-width: 1100px) {
   .section-shell, .nav-shell { width: calc(100% - 48px); }
   .hero { gap: 30px; }
-  .hero h1 { font-size: 64px; letter-spacing: -3.5px; }
+  .hero h1 { font-size: clamp(48px, 6.7vw, 64px); letter-spacing: -3.5px; }
   .hero-spark { width: 27px; right: -30px; }
   .hero-actions .button { font-size: 11px; padding-inline: 14px; }
   .studio-demo { padding: 15px; }
@@ -371,25 +371,12 @@ svg { flex-shrink: 0; }
   .workflow-tabs { gap: 8px; }
   .workflow-tabs button { padding: 13px 9px; gap: 8px; }
   .workflow-tabs button > svg { display: none; }
-  .auth-shell { gap: 45px; grid-template-columns: 1fr 420px; }
+  .auth-shell { gap: 45px; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); }
   .auth-story h1 { font-size: 50px; }
   .upload-info { padding-left: 28px; }
   .upload-body { gap: 28px; }
 }
 @media (max-width: 850px) {
-  .hero { grid-template-columns: 1fr; gap: 35px; padding-block: 48px; }
-  .hero-copy { max-width: 620px; }
-  .hero h1 { font-size: 78px; }
-  .hero h1 br:first-of-type, .hero h1 br:nth-of-type(3) { display: none; }
-  .hero h1 br:first-of-type::after { content: ' '; }
-  .hero-copy > p { max-width: 510px; }
-  .demo-wrap { max-width: 630px; width: 100%; justify-self: center; }
-  .studio-demo { padding: 22px; }
-  .demo-clips { gap: 13px; }
-  .demo-preview { padding: 12px; aspect-ratio: 9 / 12; }
-  .preview-title { font-size: 20px; }
-  .preview-category { font-size: 7px; }
-  .demo-clip p { font-size: 11px; }
   .creator-strip > div { flex-wrap: wrap; justify-content: center; gap: 18px; font-size: 11px; padding-block: 19px; }
   .creator-strip > div > :nth-child(n+5) { display: none; }
   .workflow-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -400,7 +387,7 @@ svg { flex-shrink: 0; }
   .workflow-visual { padding: 20px; gap: 14px; }
   .workflow-visual-icon { width: 45px; height: 60px; }
   .workflow-visual div > span { font-size: 9px; }
-  .auth-shell { grid-template-columns: 1fr 390px; gap: 28px; }
+  .auth-shell { grid-template-columns: minmax(0, 1fr) minmax(0, 390px); gap: 28px; }
   .auth-story h1 { font-size: 41px; letter-spacing: -2px; }
   .auth-art { width: 220px; margin-left: 5px; }
   .auth-art-card strong { font-size: 42px; }
@@ -414,6 +401,22 @@ svg { flex-shrink: 0; }
   .clips-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pipeline-cloud { gap: 14px; }
   .results-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
+}
+@media (width < 768px) {
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 35px; padding-block: 48px; }
+  .hero-copy { max-width: 620px; }
+  .hero h1 { font-size: clamp(51px, 10vw, 74px); }
+  .hero h1 br:first-of-type, .hero h1 br:nth-of-type(3) { display: none; }
+  .hero-copy > p { max-width: 510px; }
+  .demo-wrap { max-width: 630px; width: 100%; justify-self: center; }
+  .studio-demo { padding: 22px; }
+  .demo-clips { gap: 13px; }
+  .demo-preview { padding: 12px; aspect-ratio: 9 / 12; }
+  .preview-title { font-size: 20px; }
+  .preview-category { font-size: 7px; }
+  .demo-clip p { font-size: 11px; }
+  .auth-shell { grid-template-columns: minmax(0, 1fr); padding-block: 17px; gap: 25px; max-width: 450px; }
+  .auth-art { display: none; }
 }
 @media (max-width: 640px) {
   html { scroll-padding-top: 85px; }
@@ -487,12 +490,10 @@ svg { flex-shrink: 0; }
   .site-footer > a:last-child { font-size: 9px; }
   .auth-header { padding-block: 20px; }
   .back-link { font-size: 9px; gap: 4px; }
-  .auth-shell { display: flex; flex-direction: column; align-items: stretch; padding-block: 17px; gap: 25px; max-width: 450px; }
   .auth-story h1 { font-size: 37px; line-height: 1.05; margin-block: 14px; }
   .auth-story h1 br { display: none; }
   .auth-story h1 span::before, .auth-story h1 em::before { content: ' '; }
   .auth-story > p { font-size: 11px; }
-  .auth-art { display: none; }
   .auth-card { padding: 25px 22px; gap: 19px; border-radius: 13px; }
   .auth-title h2 { font-size: 24px; }
   .auth-title .eyebrow { font-size: 7px; }
@@ -538,19 +539,12 @@ svg { flex-shrink: 0; }
   .pipeline { padding: 20px 16px 0; }
   .pipeline-heading > span:first-child { font-size: 8px; letter-spacing: 1px; }
   .pipeline-time { font-size: 9px; }
-  .pipeline-steps { display: flex; flex-direction: column; margin-block: 24px; gap: 17px; }
-  .pipeline-steps li { flex-direction: row; align-items: center; gap: 15px; }
-  .pipeline-steps li::after { top: 40px; height: 17px; width: 2px; left: 20px; right: auto; }
-  .pipeline-node { width: 41px; height: 41px; border-radius: 11px; flex-shrink: 0; }
-  .pipeline-steps strong { font-size: 11px; max-width: none; }
-  .pipeline-steps small { font-size: 7px; margin-bottom: 2px; }
   .pipeline-activity { gap: 12px; padding: 13px; }
   .equalizer { width: 35px; height: 30px; gap: 2px; }
   .equalizer i:nth-child(n+10) { display: none; }
   .pipeline-activity strong { font-size: 11px; }
   .pipeline-activity p { font-size: 9px; }
   .processing-pill { display: none; }
-  .pipeline-cloud { flex-direction: column; align-items: flex-start; gap: 11px; margin-top: 16px; padding-block: 14px; }
   .pipeline-cloud p { font-size: 9px; align-items: flex-start; }
   .pipeline-cloud svg { margin-top: 1px; }
   .pipeline-cloud .button { font-size: 10px; }

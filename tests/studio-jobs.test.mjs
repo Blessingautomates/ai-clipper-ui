@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { completedTransitions, isActiveJob, jobActivityTransitions, pipelineStage, timestamp, visibleJobNotice } from '../lib/studio-jobs.mjs';
+import { completedTransitions, HISTORY_FILTERS, isActiveJob, isStudioJobVisible, jobActivityTransitions, pipelineStage, timestamp, visibleJobNotice } from '../lib/studio-jobs.mjs';
+
+test('upload keeps only live jobs while history offers all four status filters', () => {
+  const jobs = ['pending', 'queued', 'processing', 'completed', 'failed'].map((status) => ({ status }));
+  const statusesFor = (view, filter) => jobs.filter((job) => isStudioJobVisible(job, view, filter)).map(({ status }) => status);
+  const active = ['pending', 'queued', 'processing'];
+  assert.deepEqual(statusesFor('upload'), active);
+  assert.deepEqual(statusesFor('upload', 'Ready'), active);
+  assert.deepEqual(HISTORY_FILTERS.map((filter) => statusesFor('history', filter)), [
+    ['pending', 'queued', 'processing', 'completed', 'failed'], active, ['completed'], ['failed'],
+  ]);
+  jobs[2].status = 'completed';
+  assert.deepEqual(statusesFor('upload'), ['pending', 'queued']);
+  assert.deepEqual(statusesFor('history', 'Ready'), ['completed', 'completed']);
+});
 
 test('queue notices belong to one job and disappear when it advances or leaves the list', () => {
   const notice = { jobId: 'new-job', message: 'Job queued.' };

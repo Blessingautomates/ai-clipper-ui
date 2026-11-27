@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { Bell, ChevronDown, Clock3, Coins, LoaderCircle, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, UserRound, X } from 'lucide-react';
-import { isActiveJob } from '@/lib/studio-jobs.mjs';
+import { HISTORY_FILTERS, isStudioJobVisible, type HistoryFilter, type WorkspaceView } from '@/lib/studio-jobs.mjs';
 import { readRailCollapsed, setRailCollapsed, subscribeToPreferences } from '@/lib/studio-preferences';
 import { Brand } from '@/components/brand';
 import { ThemeToggle } from '@/components/theme-toggle';
@@ -32,16 +32,16 @@ type SidebarProps = {
   history: HistoryEntry[];
   loading: boolean;
   activity: ActivityEntry[];
+  activeView: WorkspaceView;
   selectedJob: string | null;
   signingOut: boolean;
   onNewUpload: () => void;
+  onHistory: () => void;
   onSelectJob: (id: string) => void;
   onRead: (id?: number) => void;
   onSignOut: () => void;
 };
 
-const filters = ['All', 'Processing', 'Ready'] as const;
-type Filter = typeof filters[number];
 type Section = 'history' | 'notifications';
 
 const browserStatus = {
@@ -79,12 +79,12 @@ export function StudioSidebar(props: SidebarProps) {
   const collapsed = useSyncExternalStore(subscribeToPreferences, readRailCollapsed, () => false);
   const permission = useSyncExternalStore(subscribeToBrowserPermission, readBrowserPermission, () => 'default' as const);
   const [openSection, setOpenSection] = useState<Section | null>('history');
-  const [filter, setFilter] = useState<Filter>('All');
+  const [filter, setFilter] = useState<HistoryFilter>('All');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
   const drawerId = useId();
   const unread = props.activity.reduce((count, event) => count + Number(!event.read), 0);
-  const visibleHistory = props.history.filter((job) => filter === 'All' || (filter === 'Ready' ? job.status === 'completed' : isActiveJob(job)));
+  const visibleHistory = props.history.filter((job) => isStudioJobVisible(job, 'history', filter));
   const historyById = new Map(props.history.map((job) => [job.id, job]));
 
   useEffect(() => {
@@ -101,12 +101,12 @@ export function StudioSidebar(props: SidebarProps) {
     setDrawerOpen(true);
   }
 
-  function toggleSection(section: Section, compact: boolean) {
+  function toggleNotifications(compact: boolean) {
     if (compact) {
       setRailCollapsed(false);
-      setOpenSection(section);
+      setOpenSection('notifications');
     } else {
-      setOpenSection(openSection === section ? null : section);
+      setOpenSection(openSection === 'notifications' ? null : 'notifications');
     }
   }
 
@@ -116,7 +116,7 @@ export function StudioSidebar(props: SidebarProps) {
     openSection,
     filter,
     setFilter,
-    toggleSection,
+    toggleNotifications,
     unread,
     visibleHistory,
     historyById,
@@ -124,6 +124,12 @@ export function StudioSidebar(props: SidebarProps) {
     onNewUpload() {
       drawer.current?.close();
       props.onNewUpload();
+    },
+    onHistory() {
+      if (!drawer.current?.open && collapsed) setRailCollapsed(false);
+      setOpenSection('history');
+      drawer.current?.close();
+      props.onHistory();
     },
     onSelectJob(id: string) {
       drawer.current?.close();
@@ -166,16 +172,16 @@ type PanelProps = Omit<SidebarProps, 'history'> & {
   email?: string;
   compact: boolean;
   openSection: Section | null;
-  toggleSection: (section: Section, compact: boolean) => void;
-  filter: Filter;
-  setFilter: (filter: Filter) => void;
+  toggleNotifications: (compact: boolean) => void;
+  filter: HistoryFilter;
+  setFilter: (filter: HistoryFilter) => void;
   unread: number;
   visibleHistory: HistoryEntry[];
   historyById: Map<string, HistoryEntry>;
   permission: keyof typeof browserStatus;
 };
 
-function SidebarPanel({ email, compact, openSection, toggleSection, filter, setFilter, loading, activity, unread, visibleHistory, historyById, permission, selectedJob, signingOut, onNewUpload, onSelectJob, onRead, onSignOut, creditsRemaining }: PanelProps) {
+function SidebarPanel({ email, compact, openSection, toggleNotifications, filter, setFilter, loading, activity, unread, visibleHistory, historyById, permission, activeView, selectedJob, signingOut, onNewUpload, onHistory, onSelectJob, onRead, onSignOut, creditsRemaining }: PanelProps) {
   const id = useId();
   const creditLabel = creditsRemaining === null ? 'Credits unavailable' : `${creditsRemaining} ${creditsRemaining === 1 ? 'credit' : 'credits'} remaining`;
   const showHistory = !compact && openSection === 'history';
@@ -184,15 +190,15 @@ function SidebarPanel({ email, compact, openSection, toggleSection, filter, setF
 
   return <>
     <nav className="sidebar-nav" aria-label="Studio navigation">
-      <button type="button" className="sidebar-action sidebar-upload" title="New upload" aria-label="New upload" onClick={onNewUpload}>
+      <button type="button" className="sidebar-action sidebar-upload" title="New upload" aria-label="New upload" aria-current={activeView === 'upload' || undefined} onClick={onNewUpload}>
         <Plus size={19} aria-hidden="true" /><span className="sidebar-text">New upload</span>
       </button>
-      <button type="button" className="sidebar-action" title="History" aria-label="History" aria-expanded={showHistory} aria-controls={`${id}-history`} onClick={() => toggleSection('history', compact)}>
-        <Clock3 size={18} aria-hidden="true" /><span className="sidebar-text">History</span><ChevronDown size={15} className="sidebar-chevron sidebar-text" aria-hidden="true" />
+      <button type="button" className="sidebar-action" title="History" aria-label="History" aria-current={activeView === 'history' || undefined} onClick={onHistory}>
+        <Clock3 size={18} aria-hidden="true" /><span className="sidebar-text">History</span>
       </button>
       <div id={`${id}-history`} className="sidebar-section" hidden={!showHistory}>
         <div className="sidebar-filters" role="group" aria-label="Filter history by status">
-          {filters.map((option) => <button key={option} type="button" aria-pressed={filter === option} onClick={() => setFilter(option)}>{option}</button>)}
+          {HISTORY_FILTERS.map((option) => <button key={option} type="button" aria-pressed={filter === option} onClick={() => setFilter(option)}>{option}</button>)}
         </div>
         {!visibleHistory.length && <p className="sidebar-message">{loading ? 'Loading jobs…' : filter === 'All' ? 'Your videos will appear here.' : `No ${filter.toLowerCase()} jobs.`}</p>}
         <ul className="sidebar-list">
@@ -205,7 +211,7 @@ function SidebarPanel({ email, compact, openSection, toggleSection, filter, setF
           </li>)}
         </ul>
       </div>
-      <button type="button" className="sidebar-action sidebar-notifications" title={notificationsLabel} aria-label={notificationsLabel} aria-expanded={showActivity} aria-controls={`${id}-notifications`} onClick={() => toggleSection('notifications', compact)}>
+      <button type="button" className="sidebar-action sidebar-notifications" title={notificationsLabel} aria-label={notificationsLabel} aria-expanded={showActivity} aria-controls={`${id}-notifications`} onClick={() => toggleNotifications(compact)}>
         <Bell size={18} aria-hidden="true" /><span className="sidebar-text">Notifications</span>{unread > 0 && <span className="sidebar-unread" aria-hidden="true">{unread}</span>}<ChevronDown size={15} className="sidebar-chevron sidebar-text" aria-hidden="true" />
       </button>
       <div id={`${id}-notifications`} className="sidebar-section" hidden={!showActivity}>

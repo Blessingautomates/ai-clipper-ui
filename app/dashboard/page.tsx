@@ -1,14 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { ArrowRight, Check, Clapperboard, CloudUpload, FileVideo, Film, Link as LinkIcon, LoaderCircle, Plus, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { createClient } from '@/utils/supabase/client';
 import { ClipCard, type Clip } from '@/components/clip-card';
 import { PipelineTracker } from '@/components/pipeline-tracker';
 import { browserNotificationChange, StudioSidebar, type ActivityEntry, type HistoryEntry } from '@/components/studio-sidebar';
 import { errorMessage, readResponse, StudioRequestError } from '@/lib/studio-api';
-import { completedTransitions, isActiveJob, jobActivityTransitions, visibleJobNotice } from '@/lib/studio-jobs.mjs';
+import { completedTransitions, HISTORY_FILTERS, isActiveJob, isStudioJobVisible, jobActivityTransitions, visibleJobNotice, type HistoryFilter, type WorkspaceView } from '@/lib/studio-jobs.mjs';
 
 type Job = { id: string; video_url: string; status: string; clips?: Clip[]; created_at?: string; transcript_source?: string; error_message?: string; stage?: string; current_stage?: string; processing_stage?: string; processing_started_at?: string | null; credits_held?: number | null; framing?: string };
 type Notice = { jobId: string; message: string };
@@ -30,7 +29,9 @@ function historyLabel(source: string, number: string) {
 }
 
 export default function Dashboard() {
-  const router = useRouter();
+  const [activeView, setActiveView] = useState<WorkspaceView>('upload');
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('All');
+  const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
   const [videoUrl, setVideoUrl] = useState('');
   const [inputMode, setInputMode] = useState('upload');
   const [framing, setFraming] = useState('original');
@@ -38,13 +39,13 @@ export default function Dashboard() {
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const uploaded = useRef<{ file: File; path: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const uploadTitle = useRef<HTMLHeadingElement>(null);
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploadPhase, setUploadPhase] = useState('');
   const [jobs, setJobs] = useState<Job[]>([]);
   const [error, setError] = useState('');
   const [pollError, setPollError] = useState('');
+  const [sessionCheckNeeded, setSessionCheckNeeded] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [toast, setToast] = useState('');
@@ -80,7 +81,7 @@ export default function Dashboard() {
         loadedJobs.current = true;
         const completed = completedTransitions(previousStatuses.current, nextJobs, requestedNotifications.current);
         for (const job of completed) {
-          setToast('Your clips are ready! Preview and download them below.');
+          setToast('Your clips are ready. Open History to preview and download them.');
           try {
             if ('Notification' in window && Notification.permission === 'granted') {
               new Notification('Your ToolStack clips are ready!', { body: 'Your video has finished processing. Open your studio to preview and download your MP4 clips.', tag: 'clip-job-' + job.id });
@@ -96,16 +97,17 @@ export default function Dashboard() {
         setJobs(nextJobs);
         setCreditsRemaining(data.creditsRemaining ?? null);
         setPollError('');
+        setSessionCheckNeeded(false);
       }
     } catch (err) {
       if (mounted.current && (!signal.aborted || signal.reason?.name === 'TimeoutError')) {
-        if (err instanceof StudioRequestError && err.status === 401) router.replace('/login');
+        setSessionCheckNeeded(err instanceof StudioRequestError && err.status === 401);
         setPollError(signal.reason?.name === 'TimeoutError' ? 'Loading jobs timed out.' : errorMessage(err));
       }
     } finally {
       if (mounted.current && (!signal.aborted || signal.reason?.name === 'TimeoutError')) setLoading(false);
     }
-  }, [addActivity, router]);
+  }, [addActivity]);
 
   useEffect(() => {
     mounted.current = true;
@@ -125,6 +127,25 @@ export default function Dashboard() {
     const timer = setTimeout(() => setToast(''), 8000);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (focusRequest) focusStudioTarget(document.getElementById(focusRequest.id));
+  }, [focusRequest]);
+
+  function openView(view: WorkspaceView) {
+    setActiveView(view);
+    setSelectedJob(null);
+    setFocusRequest({ id: view === 'upload' ? 'studio-upload-title' : 'studio-jobs-title' });
+  }
+
+  function openJob(id: string) {
+    const job = jobs.find((item) => item.id === id);
+    if (!job) return;
+    if (!isStudioJobVisible(job, 'history', historyFilter)) setHistoryFilter('All');
+    setActiveView('history');
+    setSelectedJob(id);
+    setFocusRequest({ id: `studio-job-${id}` });
+  }
 
   function chooseFile(file: File | null) {
     uploaded.current = null;
@@ -185,7 +206,7 @@ export default function Dashboard() {
     } catch (err) {
       setNotice(null);
       setError(errorMessage(err));
-      if (err instanceof StudioRequestError && err.status === 401) router.replace('/login');
+      if (err instanceof StudioRequestError && err.status === 401) setSessionCheckNeeded(true);
     } finally { setSubmitting(false); setUploadPhase(''); }
   }
 
@@ -212,8 +233,7 @@ export default function Dashboard() {
     try {
       const { error } = await createClient().auth.signOut({ scope: 'local' });
       if (error) throw error;
-      router.replace('/login');
-      router.refresh();
+      window.location.replace('/login');
     } catch { setToast('Unable to sign out. Please try again.'); setSigningOut(false); }
   }
 
@@ -237,6 +257,7 @@ export default function Dashboard() {
   });
   const activeCount = jobs.filter(isActiveJob).length;
   const readyCount = creations.reduce((sum, { history }) => sum + (history.status === 'completed' ? history.clipCount : 0), 0);
+  const visibleCreations = creations.filter(({ job }) => isStudioJobVisible(job, activeView, historyFilter));
 
   return <div className="studio-shell">
     <a className="skip-link" href="#studio-main">Skip to studio</a>
@@ -245,17 +266,25 @@ export default function Dashboard() {
       history={creations.map(({ history }) => history)}
       loading={loading}
       activity={activity}
+      activeView={activeView}
       selectedJob={selectedJob}
       signingOut={signingOut}
-      onNewUpload={() => { setSelectedJob(null); focusStudioTarget(uploadTitle.current); }}
-      onSelectJob={(id) => { setSelectedJob(id); focusStudioTarget(document.getElementById(`studio-job-${id}`)); }}
+      onNewUpload={() => openView('upload')}
+      onHistory={() => openView('history')}
+      onSelectJob={openJob}
       onRead={(id) => setActivity((previous) => previous.map((event) => !event.read && (id === undefined || id === event.id) ? { ...event, read: true } : event))}
       onSignOut={signOut}
     />
     <main id="studio-main" className="dashboard-main section-shell" tabIndex={-1}>
-      <div className="dashboard-heading"><div><span className="eyebrow accent">LET’S MAKE SOMETHING WORTH SHARING</span><h1>Your creator studio<span>.</span></h1><p>Big ideas in. Great clips out.</p></div><div className="studio-stats"><div><strong>{loading ? '—' : String(activeCount).padStart(2, '0')}</strong><span>In the pipeline</span></div><div><strong>{loading ? '—' : String(readyCount).padStart(2, '0')}</strong><span>Clips ready</span></div></div></div>
-      <form onSubmit={handleGenerate} className="upload-studio" aria-busy={submitting}>
-        <div className="upload-heading"><div className="upload-title"><span className="studio-icon"><CloudUpload size={24} /></span><div><h2 ref={uploadTitle} tabIndex={-1}>Upload studio</h2><p>Your next great clip starts here.</p></div></div><span className="upload-tag"><Sparkles size={13} /> UP TO 3 CLIPS</span></div>
+      <div className="dashboard-heading">
+        <div><span className="eyebrow accent">LET’S MAKE SOMETHING WORTH SHARING</span><h1>Your creator studio<span>.</span></h1><p>Big ideas in. Great clips out.</p></div>
+        <div className="studio-stats">
+          <div><strong>{loading ? '—' : String(activeCount).padStart(2, '0')}</strong><span>In the pipeline</span></div>
+          {activeView === 'history' && <div className="studio-ready-count"><strong>{loading ? '—' : String(readyCount).padStart(2, '0')}</strong><span>Clips ready</span></div>}
+        </div>
+      </div>
+      {activeView === 'upload' && <form onSubmit={handleGenerate} className="upload-studio" aria-busy={submitting}>
+        <div className="upload-heading"><div className="upload-title"><span className="studio-icon"><CloudUpload size={24} /></span><div><h2 id="studio-upload-title" tabIndex={-1}>Upload studio</h2><p>Your next great clip starts here.</p></div></div><span className="upload-tag"><Sparkles size={13} /> UP TO 3 CLIPS</span></div>
         <div className="upload-body"><div className="upload-source"><div className="segmented-control" aria-label="Video source"><button type="button" disabled={submitting} aria-pressed={inputMode === 'upload'} className={inputMode === 'upload' ? 'selected' : ''} onClick={() => setInputMode('upload')}><CloudUpload size={16} /> Upload MP4</button><button type="button" disabled={submitting} aria-pressed={inputMode === 'url'} className={inputMode === 'url' ? 'selected' : ''} onClick={() => setInputMode('url')}><LinkIcon size={16} /> Video URL</button></div>
           {inputMode === 'upload' ? <div className={`drop-zone ${dragging ? 'dragging' : ''} ${videoFile ? 'has-file' : ''}`} onDragOver={(event) => { event.preventDefault(); if (!submitting) setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); if (!submitting) chooseFile(event.dataTransfer.files[0] || null); }}>
             <input ref={fileInput} id="video-file" type="file" aria-label="Choose an MP4 file" tabIndex={-1} accept="video/mp4,.mp4" disabled={submitting} onChange={(event) => chooseFile(event.target.files?.[0] || null)} className="visually-hidden" />
@@ -271,13 +300,25 @@ export default function Dashboard() {
           </div>
         </div><div className="upload-info"><span className="eyebrow accent">YOUR CONTENT, REIMAGINED</span><h3>One video.<br /><span>More possibilities.</span></h3><p>AI finds the hooks. FFmpeg makes the cuts. You pick your next post.</p><button type="submit" disabled={submitting} className="button button-primary">{submitting ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}{submitting ? 'Creating your job…' : 'Generate clips'}{!submitting && <ArrowRight size={16} />}</button><small><ShieldCheck size={13} /> Use a video you have permission to process.</small></div></div>
         {submitting && <div className="upload-feedback" role="status"><LoaderCircle className="spin" size={16} /><span>{uploadPhase}</span><div className="indeterminate-progress"><i /></div></div>}
-      </form>
-      {error && <p role="alert" className="alert alert-error">{error}</p>}
+      </form>}
+      {activeView === 'upload' && error && <p role="alert" className="alert alert-error">{error}</p>}
       {pollError && <p role="alert" className="alert alert-error">{pollError} Retrying automatically.</p>}
-      <section className="jobs-section" aria-label="Your video jobs"><div className="jobs-heading"><h2>Your creations <span>{jobs.length}</span></h2><span><span className="live-dot" /> AUTO-UPDATING</span></div>
+      {sessionCheckNeeded && <button type="button" className="button button-outline button-small" onClick={() => window.location.reload()}>Check sign-in</button>}
+      {(activeView === 'history' || visibleCreations.length > 0) && <section className="jobs-section" aria-labelledby="studio-jobs-title">
+        <div className="jobs-heading">
+          <h2 id="studio-jobs-title" tabIndex={-1}>{activeView === 'history' ? 'History' : 'In the pipeline'} <span>{visibleCreations.length}</span></h2>
+          <span><span className="live-dot" /> AUTO-UPDATING</span>
+        </div>
+        {activeView === 'history' && <div className="segmented-control studio-history-filters" role="group" aria-label="Filter jobs by status">
+          {HISTORY_FILTERS.map((filter) => <button type="button" key={filter} aria-pressed={historyFilter === filter} className={historyFilter === filter ? 'selected' : ''} onClick={() => { setHistoryFilter(filter); setSelectedJob(null); }}>{filter}</button>)}
+        </div>}
         {loading && <div className="studio-empty" role="status"><LoaderCircle className="spin" size={26} /><p>Loading your studio…</p></div>}
-        {!loading && !pollError && !jobs.length && <div className="studio-empty"><span className="empty-icon"><Clapperboard size={31} /></span><h3>The next great moment is yours.</h3><p>Upload a video or paste a video URL to create your first clips.</p><button type="button" className="button button-outline button-small" onClick={() => { if (inputMode === 'upload') fileInput.current?.click(); else document.getElementById('video-url')?.focus(); }}><Plus size={15} /> Add your first video</button></div>}
-        {creations.map(({ job, clips, history, number, source }) => {
+        {!loading && !pollError && !visibleCreations.length && <div className="studio-empty">
+          <span className="empty-icon"><Clapperboard size={31} /></span>
+          <h3>{historyFilter === 'All' ? 'No videos yet' : `No ${historyFilter.toLowerCase()} jobs`}</h3>
+          {!jobs.length && <button type="button" className="button button-outline button-small" onClick={() => openView('upload')}><Plus size={15} /> New upload</button>}
+        </div>}
+        {visibleCreations.map(({ job, clips, history, number, source }) => {
           return <section key={job.id} id={`studio-job-${job.id}`} tabIndex={-1} className="job-card" data-highlighted={selectedJob === job.id || undefined} aria-labelledby={`studio-video-${job.id}`}>
             <div className="job-heading"><span className="job-icon"><Film size={19} /></span><div className="job-source"><span className="eyebrow" id={`studio-video-${job.id}`}>VIDEO {number}{history.createdAt && ` · ${history.dateLabel}`}</span><h3 title={source}>{source}</h3></div><span role="status" className={`job-status ${history.statusClass}`}>{job.status === 'completed' ? <Check size={14} /> : job.status === 'failed' ? <X size={14} /> : <span className="live-dot" />}{history.statusLabel}</span></div>
             {queueNotice?.jobId === job.id && <p role="status" className="job-notice">{queueNotice.message}</p>}
@@ -286,7 +327,7 @@ export default function Dashboard() {
             {job.status === 'completed' && <div className="job-results"><div className="results-heading"><span><Sparkles size={15} /> {clips.length} {clips.length === 1 ? 'clip' : 'clips'} ready for their next chapter</span><p>{job.transcript_source === 'whisper' ? 'Selected from a timed speech transcript' : job.transcript_source === 'preview' ? 'Automatic preview clips' : 'Video processed'}</p></div><div className="clips-grid">{clips.map((clip) => <ClipCard key={clip.clip_number} jobId={job.id} clip={clip} />)}</div>{!clips.length && <p className="alert">No downloadable clips were returned for this job.</p>}</div>}
           </section>;
         })}
-      </section>
+      </section>}
       <footer className="dashboard-footer"><Sparkles size={13} /> Made for the moments worth sharing.</footer>
     </main>
     {toast && <div role="status" className="studio-toast"><Sparkles size={17} /><p>{toast}</p><button type="button" aria-label="Dismiss notification" onClick={() => setToast('')}><X size={17} /></button></div>}

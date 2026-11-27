@@ -3,11 +3,12 @@ export class StudioRequestError extends Error {
 }
 
 export async function readResponse(response: Response) {
-  const data = await response.json();
   if (!response.ok) {
-    throw new StudioRequestError(response.status === 401 ? 'Please sign in to continue.' : data.error || 'Request failed', response.status);
+    const data = await response.json().catch(() => null);
+    const message = response.status === 401 ? 'Please sign in to continue.' : data?.error || `Request failed (${response.status}).`;
+    throw new StudioRequestError(message, response.status);
   }
-  return data;
+  return response.json();
 }
 
 export function errorMessage(error: unknown) {

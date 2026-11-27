@@ -8,9 +8,16 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { NextResponse, NextRequest } = require('next/server');
 const { jsx } = require('react/jsx-runtime');
+const { createServerClient } = require('@supabase/ssr');
+const { AuthSessionMissingError, isAuthSessionMissingError } = require('@supabase/supabase-js');
+const productionEnv = {
+  NODE_ENV: 'production',
+  NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co',
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fixture-public',
+};
 
 async function load(file, exports, env = {}) {
-  const context = vm.createContext({ URL, process: { env } });
+  const context = vm.createContext({ Headers, URL, process: { env } });
   const source = await readFile(new URL(file, import.meta.url), 'utf8');
   const code = file.endsWith('.ts') || file.endsWith('.tsx')
     ? ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
@@ -75,7 +82,9 @@ test('email confirmation token hashes and PKCE callbacks establish sessions; fai
       exchangeCodeForSession: async (code) => { calls.push(code); return { error: code === 'expired' ? {} : null }; },
     } }),
   } });
-  assert.equal((await GET({ url: 'https://app.example/auth/callback?token_hash=fixture&type=signup' })).headers.get('location'), 'https://app.example/dashboard');
+  const confirmed = await GET({ url: 'https://app.example/auth/callback?token_hash=fixture&type=signup' });
+  assert.equal(confirmed.headers.get('location'), 'https://app.example/dashboard');
+  assert.equal(confirmed.headers.get('cache-control'), 'private, no-store');
   assert.equal(calls[0].token_hash, 'fixture');
   assert.equal(calls[0].type, 'signup');
   assert.match((await GET({ url: 'https://app.example/auth/callback?code=expired' })).headers.get('location'), /login\?error=invalid_link/);
@@ -84,26 +93,86 @@ test('email confirmation token hashes and PKCE callbacks establish sessions; fai
   assert.match((await failing.GET({ url: 'https://app.example/auth/callback?code=fixture' })).headers.get('location'), /unavailable/);
 });
 
-test('dashboard proxy forwards refreshed auth cookies to the server render and browser', async () => {
-  const request = new NextRequest('https://app.example/dashboard');
-  const { proxy } = await load('../proxy.ts', { '@supabase/ssr': {
-    createServerClient: (_url, _key, { cookies }) => ({ auth: { getUser: async () => {
-      cookies.setAll([{ name: 'sb-session', value: 'refreshed', options: { httpOnly: true, path: '/' } }]);
-      return { data: { user: { id: 'owner' } }, error: null };
-    } } }),
-  } }, { NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fixture-public' });
-  const response = await proxy(request);
-  assert.equal(request.cookies.get('sb-session').value, 'refreshed');
-  assert.equal(response.cookies.get('sb-session').value, 'refreshed');
-  assert.match(response.headers.get('set-cookie'), /HttpOnly/);
-  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+test('password cookies survive reloads and user-agent changes, including a refresh on the login redirect', async () => {
+  const { authCookieOptions } = await load('../utils/supabase/cookie-options.ts', {}, productionEnv);
+  const { authCookieOptions: devOptions } = await load('../utils/supabase/cookie-options.ts', {}, { NODE_ENV: 'development' });
+  assert.deepEqual({ ...devOptions }, { path: '/', sameSite: 'lax', secure: false });
+  const user = { id: 'owner', email: 'owner@example.com', aud: 'authenticated' };
+  const session = (accessToken, lifetime) => ({ access_token: accessToken, refresh_token: 'fixture-refresh', expires_in: lifetime, token_type: 'bearer', user });
+  let refreshes = 0;
+  const fetch = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/token')) {
+      const grant = new URL(url).searchParams.get('grant_type');
+      if (grant === 'password') return Response.json(session('original', 3600));
+      assert.equal(grant, 'refresh_token');
+      assert.equal(JSON.parse(init.body).refresh_token, 'fixture-refresh');
+      refreshes += 1;
+      return Response.json(session('refreshed', 3600));
+    }
+    assert.equal(path, '/auth/v1/user');
+    assert.match(new Headers(init.headers).get('authorization'), /^Bearer (original|refreshed)$/);
+    return Response.json(user);
+  };
+  const sdk = { createServerClient: (url, key, options) => createServerClient(url, key, { ...options, global: { fetch } }) };
+  const jar = new NextResponse();
+  const { createClient } = await load('../utils/supabase/server.ts', {
+    '@supabase/ssr': sdk,
+    './cookie-options': { authCookieOptions },
+    'next/headers': { cookies: async () => jar.cookies },
+  }, productionEnv);
+  const { authenticate } = await load('../lib/auth-handler.ts', { '@/utils/supabase/server': { createClient } });
+  const login = await authenticate(new Request('https://app.example/api/auth/login', {
+    method: 'POST', body: JSON.stringify({ email: user.email, password: 'password' }),
+  }));
+  assert.equal(login.status, 200);
+  assert.equal(login.headers.get('cache-control'), 'private, no-store');
+  const cookie = jar.cookies.get('sb-project-auth-token');
+  assert.equal(cookie.path, '/');
+  assert.equal(cookie.sameSite, 'lax');
+  assert.equal(cookie.secure, true);
+
+  const { proxy } = await load('../proxy.ts', {
+    '@supabase/ssr': sdk, '@/utils/supabase/cookie-options': { authCookieOptions },
+  }, productionEnv);
+  const request = (path, userAgent, value) => new NextRequest(`https://app.example${path}`, {
+    headers: { 'user-agent': userAgent, ...(value ? { cookie: `${cookie.name}=${value}` } : {}) },
+  });
+  for (const userAgent of ['Mobile Safari', 'Desktop Chrome']) {
+    const dashboard = await proxy(request('/dashboard', userAgent, cookie.value));
+    assert.equal(dashboard.headers.get('x-middleware-next'), '1');
+    assert.equal(dashboard.headers.get('location'), null);
+  }
+  const expired = 'base64-' + Buffer.from(JSON.stringify({ ...session('original', -30), expires_at: 1 })).toString('base64url');
+  const revisitLogin = request('/login?mode=signup', 'Mobile Safari', expired);
+  const redirected = await proxy(revisitLogin);
+  assert.equal(redirected.headers.get('location'), 'https://app.example/dashboard');
+  assert.match(redirected.headers.get('cache-control'), /private.*no-store/);
+  const refreshed = redirected.cookies.get(cookie.name);
+  assert.notEqual(refreshed.value, cookie.value);
+  assert.equal(refreshed.secure, true);
+  assert.equal(revisitLogin.cookies.get(cookie.name).value, refreshed.value);
+  const dashboardRefresh = await proxy(request('/dashboard', 'Desktop Chrome', expired));
+  assert.equal(dashboardRefresh.cookies.get(cookie.name).value, refreshed.value);
+  assert.match(dashboardRefresh.headers.get('x-middleware-request-cookie'), /sb-project-auth-token=base64-/);
+  assert.equal(refreshes, 2);
+
+  const anonymous = await proxy(request('/login', 'Desktop Chrome'));
+  assert.equal(anonymous.headers.get('x-middleware-next'), '1');
+  assert.equal(anonymous.headers.get('location'), null);
 });
 
 test('dashboard layout redirects anonymous users and permits a verified session', async () => {
   function StudioProfileProvider() {}
-  for (const user of [null, { id: 'owner', email: 'owner@example.com' }]) {
+  for (const { user, error } of [
+    { user: null, error: new AuthSessionMissingError() },
+    { user: null, error: { code: 'refresh_token_not_found' } },
+    { user: null, error: { status: 403, code: 'unexpected_failure' } },
+    { user: { id: 'owner', email: 'owner@example.com' }, error: null },
+  ]) {
     const { default: layout } = await load('../app/dashboard/layout.tsx', {
-      '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user }, error: null }) } }) },
+      '@supabase/supabase-js': { isAuthSessionMissingError },
+      '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user }, error }) } }) },
       '@/components/studio-sidebar': { StudioProfileProvider },
       'next/navigation': { redirect: (path) => { throw new Error(`redirect:${path}`); } },
     }, { NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fixture' });
@@ -112,6 +181,16 @@ test('dashboard layout redirects anonymous users and permits a verified session'
       assert.equal(result.type, StudioProfileProvider);
       assert.equal(result.props.email, user.email);
       assert.equal(result.props.children, 'dashboard');
+    } else if (error?.status === 403) {
+      const result = await layout({ children: 'dashboard' });
+      assert.equal(result.type, 'main');
+      assert.match(result.props.children.props.children, /Unable to verify your session/);
     } else await assert.rejects(layout({ children: 'dashboard' }), /redirect:\/login/);
   }
+});
+
+test('non-JSON errors retain their HTTP status without treating a 403 as sign-out', async () => {
+  const { readResponse, StudioRequestError } = await load('../lib/studio-api.ts', {});
+  await assert.rejects(readResponse(new Response('<h1>Forbidden</h1>', { status: 403 })),
+    (error) => error instanceof StudioRequestError && error.status === 403 && /403/.test(error.message));
 });

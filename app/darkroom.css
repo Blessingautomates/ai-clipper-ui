@@ -69,7 +69,7 @@
   & .pipeline-time time { color: var(--gold); }
 
   & :is(.alert, .job-status.failed) { background: var(--rose-surface); color: #ff9bad; border-color: var(--rose-border); }
-  & :is(.selected-file > span, .demo-output-heading > span:last-child, .studio-stats > div:last-child strong, .results-heading > span, .pipeline-steps .done strong) { color: var(--green); }
+  & :is(.selected-file > span, .demo-output-heading > span:last-child, .studio-ready-count strong, .results-heading > span, .pipeline-steps .done strong) { color: var(--green); }
   & :is(.auth-art-tag, .alert-success, .selected-file-icon, .job-status.complete, .pipeline-steps .done .pipeline-node, .pipeline-cloud .button[aria-pressed="true"]) { color: var(--green); background: var(--green-surface); border-color: var(--green-border); }
   & .pipeline-node { color: var(--muted); background: var(--inset); border-color: var(--border); }
   & .pipeline-steps li::after { background: var(--border); }
