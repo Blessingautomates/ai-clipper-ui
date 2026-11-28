@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { NextResponse, NextRequest } = require('next/server');
-const { jsx } = require('react/jsx-runtime');
+const jsxRuntime = require('react/jsx-runtime');
 const { createServerClient } = require('@supabase/ssr');
 const { AuthSessionMissingError, isAuthSessionMissingError } = require('@supabase/supabase-js');
 const productionEnv = {
@@ -16,8 +16,8 @@ const productionEnv = {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fixture-public',
 };
 
-async function load(file, exports, env = {}) {
-  const context = vm.createContext({ Headers, URL, process: { env } });
+async function load(file, exports, env = {}, globals = {}) {
+  const context = vm.createContext({ AbortSignal, Headers, URL, process: { env }, ...globals });
   const source = await readFile(new URL(file, import.meta.url), 'utf8');
   const code = file.endsWith('.ts') || file.endsWith('.tsx')
     ? ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
@@ -25,7 +25,7 @@ async function load(file, exports, env = {}) {
   const routeModule = new vm.SourceTextModule(code, { context });
   await routeModule.link((specifier) => {
     const values = specifier === 'next/server' ? { NextResponse }
-      : specifier === 'react/jsx-runtime' ? { jsx }
+      : specifier === 'react/jsx-runtime' ? jsxRuntime
       : exports[specifier];
     assert.ok(values, `Unexpected import: ${specifier}`);
     return new vm.SyntheticModule(Object.keys(values), function () {
@@ -89,11 +89,14 @@ test('email confirmation token hashes and PKCE callbacks establish sessions; fai
   assert.equal(calls[0].type, 'signup');
   assert.match((await GET({ url: 'https://app.example/auth/callback?code=expired' })).headers.get('location'), /login\?error=invalid_link/);
   assert.match((await GET({ url: 'https://app.example/auth/callback?token_hash=fixture&type=invalid' })).headers.get('location'), /missing_code/);
+  assert.match((await GET({ url: 'https://app.example/auth/callback?error=access_denied' })).headers.get('location'), /google_cancelled/);
+  assert.match((await GET({ url: 'https://app.example/auth/callback?error_code=server_error' })).headers.get('location'), /google_unavailable/);
+  assert.match((await GET({ url: 'https://app.example/auth/callback?error=access_denied&error_code=otp_expired' })).headers.get('location'), /invalid_link/);
   const failing = await load('../app/auth/callback/route.js', { '@/utils/supabase/server': { createClient: async () => { throw new Error('private detail'); } } });
   assert.match((await failing.GET({ url: 'https://app.example/auth/callback?code=fixture' })).headers.get('location'), /unavailable/);
 });
 
-test('password cookies survive reloads and user-agent changes, including a refresh on the login redirect', async () => {
+test('password cookies survive mobile and desktop reloads and Back to login without a redirect', async () => {
   const { authCookieOptions } = await load('../utils/supabase/cookie-options.ts', {}, productionEnv);
   const { authCookieOptions: devOptions } = await load('../utils/supabase/cookie-options.ts', {}, { NODE_ENV: 'development' });
   assert.deepEqual({ ...devOptions }, { path: '/', sameSite: 'lax', secure: false });
@@ -145,10 +148,11 @@ test('password cookies survive reloads and user-agent changes, including a refre
   }
   const expired = 'base64-' + Buffer.from(JSON.stringify({ ...session('original', -30), expires_at: 1 })).toString('base64url');
   const revisitLogin = request('/login?mode=signup', 'Mobile Safari', expired);
-  const redirected = await proxy(revisitLogin);
-  assert.equal(redirected.headers.get('location'), 'https://app.example/dashboard');
-  assert.match(redirected.headers.get('cache-control'), /private.*no-store/);
-  const refreshed = redirected.cookies.get(cookie.name);
+  const continued = await proxy(revisitLogin);
+  assert.equal(continued.headers.get('x-middleware-next'), '1');
+  assert.equal(continued.headers.get('location'), null);
+  assert.match(continued.headers.get('cache-control'), /private.*no-store/);
+  const refreshed = continued.cookies.get(cookie.name);
   assert.notEqual(refreshed.value, cookie.value);
   assert.equal(refreshed.secure, true);
   assert.equal(revisitLogin.cookies.get(cookie.name).value, refreshed.value);
@@ -160,6 +164,72 @@ test('password cookies survive reloads and user-agent changes, including a refre
   const anonymous = await proxy(request('/login', 'Desktop Chrome'));
   assert.equal(anonymous.headers.get('x-middleware-next'), '1');
   assert.equal(anonymous.headers.get('location'), null);
+});
+
+test('Google OAuth starts only when the app callback, provider URL, and Google response validate', async () => {
+  const request = new Request('https://app.example/api/auth/google', { method: 'POST', headers: { origin: 'https://app.example' } });
+  const authorize = new URL('/auth/v1/authorize', productionEnv.NEXT_PUBLIC_SUPABASE_URL);
+  authorize.search = new URLSearchParams({ provider: 'google', redirect_to: 'https://app.example/auth/callback',
+    code_challenge_method: 's256', code_challenge: 'fixture' });
+  const google = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  google.search = new URLSearchParams({ client_id: '123-fixture.apps.googleusercontent.com',
+    redirect_uri: 'https://project.supabase.co/auth/v1/callback', response_type: 'code', state: 'fixture', scope: 'openid email' });
+  for (const fixture of [
+    { success: true },
+    { oauthOrigin: 'https://wrong.example' },
+    { authorizeUrl: authorize.href.replace('app.example', 'wrong.example') },
+    { supabaseStatus: 400 },
+    { googleUrl: google.href.replace('accounts.google.com', 'wrong.example') },
+    { googleUrl: google.href.replace('project.supabase.co', 'wrong.example') },
+    { googleUrl: google.href.replace('123-fixture.apps.googleusercontent.com', 'invalid') },
+    { googleResponse: new Response('OAuth 400 invalid_request', { status: 400 }) },
+    { googleResponse: Response.redirect('https://accounts.google.com/signin/oauth/error?authError=fixture') },
+  ]) {
+    const fetched = [];
+    const { POST } = await load('../app/api/auth/google/route.js', { '@/utils/supabase/server': {
+      createClient: async () => ({ auth: { signInWithOAuth: async ({ provider, options }) => {
+        assert.equal(provider, 'google');
+        assert.equal(options.redirectTo, 'https://app.example/auth/callback');
+        assert.equal(options.skipBrowserRedirect, true);
+        return { data: { url: fixture.authorizeUrl || authorize.href } };
+      } } }),
+    } }, { ...productionEnv, GOOGLE_OAUTH_APP_ORIGIN: fixture.oauthOrigin }, { fetch: async (url, options) => {
+      assert.equal(options.redirect, 'manual');
+      fetched.push(url.origin);
+      if (url.origin === authorize.origin) return new Response(null, { status: fixture.supabaseStatus || 302,
+        headers: { location: fixture.googleUrl || google.href } });
+      return fixture.googleResponse || Response.redirect('https://accounts.google.com/v3/signin/identifier');
+    } });
+    const response = await POST(request);
+    assert.equal(response.status, fixture.success ? 200 : 503);
+    const body = await response.json();
+    if (fixture.success) assert.equal(body.url, google.href);
+    else {
+      assert.equal(body.url, undefined);
+      assert.match(body.error, /sign in with email/);
+      if (fixture.googleUrl) assert.deepEqual(fetched, [authorize.origin]);
+    }
+  }
+});
+
+test('signed-in login revisits offer a stable link back to the studio', async () => {
+  function Link() {}
+  const exports = {
+    'next/link': { default: Link }, '@/components/brand': { Brand() {} },
+    '@/components/theme-toggle': { ThemeToggle() {} },
+  };
+  for (const user of [null, { email: 'owner@example.com' }]) {
+    const { default: layout } = await load('../app/login/layout.tsx', { ...exports,
+      '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user } }) } }) },
+    }, productionEnv);
+    const result = await layout({ children: 'login form' });
+    if (!user) assert.equal(result, 'login form');
+    else {
+      const link = result.props.children[1].props.children[1];
+      assert.equal(link.type, Link);
+      assert.equal(link.props.href, '/dashboard');
+    }
+  }
 });
 
 test('dashboard layout redirects anonymous users and permits a verified session', async () => {

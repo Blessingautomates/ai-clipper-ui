@@ -127,23 +127,26 @@ class Handler(BaseHTTPRequestHandler):
                     row = {'id': str(uuid.uuid4()), 'user_id': owner, 'video_url': args['p_video_url'],
                            'framing': args['p_framing'], 'status': 'pending', 'clips': [],
                            'attempts': 0, 'created_at': '2026-11-11T00:00:00Z', 'error_message': None,
-                           'credits_held': None, 'source_duration_ms': None}
+                           'credits_held': None, 'source_duration_ms': None, 'extra_moments': None,
+                           'burn_captions': args['p_burn_captions'], 'clip_limit': args['p_clip_limit'],
+                           'priority_prompt': args['p_priority_prompt']}
                     rows.append(row)
                     return self.response(200, row)
-                if path.endswith('/rpc/hold_job_credits') and token == SERVICE:
+                if path.endswith('/rpc/reserve_clip_job_credits') and token == SERVICE:
                     args = json.loads(body)
                     row = next((row for row in rows if row['status'] == 'processing'
                                 and row['id'] == args['p_job_id'] and row['attempts'] == args['p_attempt']), None)
                     if row is None:
-                        return self.response(200, 'stale')
+                        return self.response(200, {'status': 'stale'})
                     credits = (args['p_duration_ms'] + 59999) // 60000
                     account = row['user_id']
                     if balances[account] < credits:
-                        return self.response(200, 'insufficient')
+                        return self.response(200, {'status': 'insufficient'})
                     assert row['credits_held'] is None
+                    capacity = min(30, balances[account])
                     balances[account] -= credits
                     row.update(credits_held=credits, source_duration_ms=args['p_duration_ms'])
-                    return self.response(200, 'held')
+                    return self.response(200, {'status': 'held', 'clip_capacity': capacity})
                 if path.endswith('/rpc/reap_stale_jobs') and token == SERVICE:
                     return self.response(200, 0)
                 if path.endswith('/rpc/claim_job') and token == SERVICE:
@@ -152,6 +155,8 @@ class Handler(BaseHTTPRequestHandler):
                         row.update(status='processing', attempts=row['attempts'] + 1,
                                    processing_started_at='2026-11-11T00:00:00Z')
                     return self.response(200, [row] if row else [])
+                if path == '/rest/v1/credit_ledger' and owner and self.command == 'GET':
+                    return self.response(200, [])
                 if path != '/rest/v1/clip_jobs' or (not owner and token != SERVICE):
                     return self.response(401, {'message': 'Unauthorized'})
                 if self.command == 'POST':

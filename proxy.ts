@@ -11,24 +11,24 @@ export async function proxy(request: NextRequest) {
 
   const changes = new Map<string, Parameters<SetAllCookies>[0][number]>();
   const cacheHeaders = new Headers({ 'Cache-Control': 'private, no-store' });
-  const supabase = createServerClient(url, key, {
-    cookieOptions: authCookieOptions,
-    cookies: {
-      getAll: () => request.cookies.getAll(),
-      setAll(cookiesToSet, headers) {
-        for (const cookie of cookiesToSet) {
-          request.cookies.set(cookie.name, cookie.value);
-          changes.set(cookie.name, cookie);
-        }
-        for (const [name, value] of Object.entries(headers)) cacheHeaders.set(name, value);
+  try {
+    const supabase = createServerClient(url, key, {
+      cookieOptions: authCookieOptions,
+      cookies: {
+        getAll: () => request.cookies.getAll(),
+        setAll(cookiesToSet, headers) {
+          for (const cookie of cookiesToSet) {
+            request.cookies.set(cookie.name, cookie.value);
+            changes.set(cookie.name, cookie);
+          }
+          for (const [name, value] of Object.entries(headers)) cacheHeaders.set(name, value);
+        },
       },
-    },
-  });
+    });
+    await supabase.auth.getUser();
+  } catch { /* The destination renders its own auth state or error. */ }
 
-  const { data: { user }, error } = await supabase.auth.getUser();
-  const response = request.nextUrl.pathname === '/login' && user && !error
-    ? NextResponse.redirect(new URL('/dashboard', request.url))
-    : NextResponse.next({ request });
+  const response = NextResponse.next({ request });
   for (const { name, value, options } of changes.values()) response.cookies.set(name, value, options);
   cacheHeaders.forEach((value, name) => response.headers.set(name, value));
   return response;

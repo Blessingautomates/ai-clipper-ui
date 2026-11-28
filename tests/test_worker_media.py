@@ -95,7 +95,7 @@ class MediaTests(unittest.TestCase):
     def test_real_duration_is_metered_before_transcription_or_rendering(self):
         queue = FakeQueue()
         queue.row['video_url'] = self.url
-        queue.hold_result = 'insufficient'
+        queue.hold_result = {'status': 'insufficient'}
         with patch.object(media, 'public_target', side_effect=self.fixture_target), \
              patch.object(worker.transcript_mod, 'get_transcript') as transcribe, \
              patch.object(media, 'render_clips') as render, \
@@ -115,13 +115,13 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(len(rendered), 1)
             self.assertEqual(media.validate_mp4(rendered[0][0], 2)['width'], 320)
 
-    def test_suggested_offsets_are_rendered_and_capped_at_three(self):
+    def test_all_selected_offsets_are_rendered(self):
         suggestions = [{'title': str(i), 'start_time': i * 3, 'end_time': i * 3 + 2,
                         'virality_score': 90 - i} for i in range(4)]
         with tempfile.TemporaryDirectory() as directory:
             results = media.render_clips(self.source, suggestions, Path(directory))
-            self.assertEqual(len(results), 3)
-            self.assertEqual([c['start_time'] for _, c in results], [0, 3, 6])
+            self.assertEqual(len(results), 4)
+            self.assertEqual([c['start_time'] for _, c in results], [0, 3, 6, 9])
             # Compare the decoded first frame against the source at each cut.
             def frame(path, start):
                 return subprocess.run(['ffmpeg', '-v', 'error', '-ss', str(start), '-i', str(path),
@@ -131,6 +131,49 @@ class MediaTests(unittest.TestCase):
                 original, cut = frame(self.source, metadata['start_time']), frame(output, 0)
                 self.assertEqual(len(original), len(cut))
                 self.assertLess(sum(abs(a - b) for a, b in zip(original, cut)) / len(cut), 12)
+
+    def test_smart_crop_removes_baked_bars_and_blur_keeps_the_full_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workdir = Path(directory)
+            letterboxed = workdir / 'letterboxed.mp4'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=200x100:rate=8',
+                            '-t', '3', '-vf', 'pad=200:160:0:30:black', '-pix_fmt', 'yuv420p', str(letterboxed)], check=True)
+            bars = media.detect_letterbox(letterboxed, 3)
+            self.assertEqual(bars, (200, 100, 0, 30))
+            self.assertIn('crop=200:100:0:30', media.framing_filter('smart_crop', bars))
+            self.assertIn('scale=1080:1920', media.framing_filter('smart_crop', bars))
+            self.assertIn('force_original_aspect_ratio=decrease', media.framing_filter('blur_backdrop'))
+            self.assertIn('boxblur=', media.framing_filter('blur_backdrop'))
+            settings = [{'start_time': 1, 'end_time': 2}]
+            for framing in ('smart_crop', 'blur_backdrop'):
+                with self.subTest(framing=framing):
+                    captions = [{'start': .5, 'end': 1.5, 'text': 'A real caption'}] if framing == 'blur_backdrop' else None
+                    output, meta = media.render_clips(letterboxed, settings, workdir, framing, caption_segments=captions)[0]
+                    self.assertEqual((meta['width'], meta['height']), (1080, 1920))
+                    self.assertTrue(output.exists())
+                    if captions:
+                        self.assertIn('00:00:00,000 --> 00:00:00,500', (workdir / 'clip-1.srt').read_text())
+
+    def test_smart_count_applies_credits_and_manual_cap_after_analyzing_full_source(self):
+        suggestions = [{'start_time': i * 60, 'end_time': i * 60 + 15, 'virality_score': i + 80}
+                       for i in range(6)]
+        segments = [{'start': 0, 'end': 10, 'text': 'Beginning'}, {'start': 300, 'end': 315, 'text': 'Final reveal'}]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(media, 'download_source'), patch.object(media, 'probe', return_value=(None, None, 320)), \
+             patch.object(worker, 'analysis_config', return_value=True), \
+             patch.object(worker.transcript_mod, 'get_transcript', return_value={'segments': segments, 'source': 'whisper'}), \
+             patch.object(worker, 'analyze_clips', return_value=suggestions) as analyze, \
+             patch.object(media, 'render_clips', side_effect=lambda _, selected, *_args, **_kw: selected) as render:
+            for capacity, cap, expected in [(8, None, 6), (4, None, 4), (7, 2, 2), (2, 5, 2)]:
+                with self.subTest(capacity=capacity, cap=cap):
+                    selected, source, extra = worker.build_video(self.url, Path(directory), authorize=lambda _: capacity,
+                                                                clip_limit=cap, priority_prompt='Final reveal', burn_captions=True)
+                    self.assertEqual(source, 'whisper')
+                    self.assertEqual(len(selected), expected)
+                    self.assertEqual(extra, 6 - expected)
+                    self.assertEqual(selected[0]['start_time'], 300)
+                    analyze.assert_called_with(segments, 320, priority_prompt='Final reveal')
+                    self.assertIs(render.call_args.kwargs['caption_segments'], segments)
 
     def test_failed_download_records_failure_and_cleans_scratch(self):
         queue = FakeQueue()
@@ -173,7 +216,8 @@ class MediaTests(unittest.TestCase):
              patch.object(worker, 'make_llm_client', return_value=llm), \
              patch.object(worker.transcript_mod, '_download_audio', side_effect=AssertionError('Must use downloaded source')), \
              contextlib.redirect_stdout(io.StringIO()):
-            rendered, source = worker.build_video(self.url, Path(directory), whisper)
+            rendered, source, extra = worker.build_video(self.url, Path(directory), whisper)
+            self.assertEqual(extra, 0)
             self.assertEqual(source, 'whisper')
             self.assertEqual(len(rendered), 2)
             self.assertTrue(transcribed)

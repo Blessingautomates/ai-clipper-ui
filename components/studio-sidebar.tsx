@@ -26,15 +26,24 @@ export type HistoryEntry = {
 };
 
 export type ActivityEntry = { id: number; jobId: string; message: string; timestamp: string; read: boolean };
+export type CreditEntry = { id: string; delta_credits: number; reason: string; created_at: string };
+type AccountPanel = 'credits' | 'profile';
+
+const ledgerLabels = new Map([
+  ['initial_grant', 'Starting credits'], ['job_hold', 'Video processing'],
+  ['job_refund', 'Processing refund'], ['admin_adjustment', 'Credit adjustment'],
+]);
 
 type SidebarProps = {
   creditsRemaining: number | null;
+  creditLedger: CreditEntry[] | null;
   history: HistoryEntry[];
   loading: boolean;
   activity: ActivityEntry[];
   activeView: WorkspaceView;
   selectedJob: string | null;
   signingOut: boolean;
+  signOutError: string;
   onNewUpload: () => void;
   onHistory: () => void;
   onSelectJob: (id: string) => void;
@@ -83,6 +92,9 @@ export function StudioSidebar(props: SidebarProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
   const drawerId = useId();
+  const details = useRef<HTMLDialogElement>(null);
+  const detailsId = useId();
+  const [accountPanel, setAccountPanel] = useState<AccountPanel>('credits');
   const unread = props.activity.reduce((count, event) => count + Number(!event.read), 0);
   const visibleHistory = props.history.filter((job) => isStudioJobVisible(job, 'history', filter));
   const historyById = new Map(props.history.map((job) => [job.id, job]));
@@ -121,6 +133,11 @@ export function StudioSidebar(props: SidebarProps) {
     visibleHistory,
     historyById,
     permission,
+    detailsId,
+    onOpenAccount(panel: AccountPanel) {
+      setAccountPanel(panel);
+      details.current?.showModal();
+    },
     onNewUpload() {
       drawer.current?.close();
       props.onNewUpload();
@@ -134,10 +151,6 @@ export function StudioSidebar(props: SidebarProps) {
     onSelectJob(id: string) {
       drawer.current?.close();
       props.onSelectJob(id);
-    },
-    onSignOut() {
-      drawer.current?.close();
-      props.onSignOut();
     },
   };
 
@@ -165,10 +178,40 @@ export function StudioSidebar(props: SidebarProps) {
         <SidebarPanel {...panel} compact={false} />
       </div>
     </dialog>
+    <dialog ref={details} id={detailsId} className="studio-account-dialog" aria-labelledby={`${detailsId}-title`} onClick={(event) => {
+      if (event.target === event.currentTarget) event.currentTarget.close();
+    }}>
+      <div className="studio-account-content">
+        <header><h2 id={`${detailsId}-title`}>{accountPanel === 'credits' ? 'Credits & Usage' : 'Account & Preferences'}</h2>
+          <button type="button" className="header-icon-button" aria-label="Close dialog" onClick={() => details.current?.close()}><X size={20} aria-hidden="true" /></button>
+        </header>
+        {accountPanel === 'credits' ? <>
+          <strong className="studio-credit-balance">{props.creditsRemaining === null ? 'Credits unavailable' : `${props.creditsRemaining} credits remaining`}</strong>
+          <p>Each started minute of the source video costs 1 credit. Failed jobs automatically refund any credits held.</p>
+          <p>The balance when processing starts also sets the maximum number of clips for that job.</p>
+          <h3>Recent credit activity</h3>
+          {props.loading ? <p role="status">Loading credit activity…</p> : props.creditLedger === null ? <p>Credit activity is unavailable.</p> : props.creditLedger.length ? <ul className="studio-credit-ledger">
+            {props.creditLedger.map((entry) => <li key={entry.id}><span>{ledgerLabels.get(entry.reason) ?? 'Credit activity'}
+              <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</time></span>
+              <strong>{entry.delta_credits > 0 ? '+' : '−'}{Math.abs(entry.delta_credits)}</strong></li>)}
+          </ul> : <p>No credit activity yet.</p>}
+        </> : <>
+          <p>Signed in as <strong>{email || 'Studio account'}</strong></p>
+          <ThemeToggle inSidebar />
+          <h3>Notifications</h3><p>{browserStatus[permission]}</p>
+          <button type="button" className="button button-outline button-small" disabled={props.signingOut} onClick={props.onSignOut}>
+            {props.signingOut ? <LoaderCircle size={17} className="spin" aria-hidden="true" /> : <LogOut size={17} aria-hidden="true" />} Sign out
+          </button>
+          {props.signOutError && <p role="alert">{props.signOutError}</p>}
+        </>}
+      </div>
+    </dialog>
   </>;
 }
 
-type PanelProps = Omit<SidebarProps, 'history'> & {
+type PanelProps = Omit<SidebarProps, 'history' | 'creditLedger' | 'signOutError' | 'signingOut' | 'onSignOut'> & {
+  detailsId: string;
+  onOpenAccount: (panel: AccountPanel) => void;
   email?: string;
   compact: boolean;
   openSection: Section | null;
@@ -181,7 +224,7 @@ type PanelProps = Omit<SidebarProps, 'history'> & {
   permission: keyof typeof browserStatus;
 };
 
-function SidebarPanel({ email, compact, openSection, toggleNotifications, filter, setFilter, loading, activity, unread, visibleHistory, historyById, permission, activeView, selectedJob, signingOut, onNewUpload, onHistory, onSelectJob, onRead, onSignOut, creditsRemaining }: PanelProps) {
+function SidebarPanel({ email, compact, openSection, toggleNotifications, filter, setFilter, loading, activity, unread, visibleHistory, historyById, permission, activeView, selectedJob, onNewUpload, onHistory, onSelectJob, onRead, creditsRemaining, detailsId, onOpenAccount }: PanelProps) {
   const id = useId();
   const creditLabel = creditsRemaining === null ? 'Credits unavailable' : `${creditsRemaining} ${creditsRemaining === 1 ? 'credit' : 'credits'} remaining`;
   const showHistory = !compact && openSection === 'history';
@@ -233,17 +276,13 @@ function SidebarPanel({ email, compact, openSection, toggleNotifications, filter
       </div>
     </nav>
     <footer className="sidebar-footer">
-      <div className="sidebar-profile" title={creditLabel} aria-label={creditLabel} role="status">
+      <button type="button" className="sidebar-profile" title={creditLabel} aria-label={`Credits & Usage, ${creditLabel}`} aria-haspopup="dialog" aria-controls={detailsId} onClick={() => onOpenAccount('credits')}>
         <span className="sidebar-avatar" aria-hidden="true"><Coins size={17} /></span>
         <span className="sidebar-text sidebar-item-label">{creditLabel}</span>
-      </div>
-      <div className="sidebar-profile" title={email || 'Signed-in profile'}>
+      </button>
+      <button type="button" className="sidebar-profile" title={email || 'Signed-in profile'} aria-label="Account & Preferences" aria-haspopup="dialog" aria-controls={detailsId} onClick={() => onOpenAccount('profile')}>
         <span className="sidebar-avatar" aria-hidden="true">{email ? email[0].toUpperCase() : <UserRound size={17} />}</span>
         <span className="sidebar-text sidebar-item-label">{email || 'Signed-in profile'}</span>
-      </div>
-      <ThemeToggle inSidebar />
-      <button type="button" className="sidebar-action" aria-label={signingOut ? 'Signing out…' : 'Sign out'} title="Sign out" disabled={signingOut} onClick={onSignOut}>
-        {signingOut ? <LoaderCircle size={18} className="spin" aria-hidden="true" /> : <LogOut size={18} aria-hidden="true" />}<span className="sidebar-text">{signingOut ? 'Signing out…' : 'Sign out'}</span>
       </button>
     </footer>
   </>;

@@ -14,6 +14,8 @@ replaces direct inserts with the authenticated intake RPC, so schedule the
 database and web rollout together to minimize submission downtime. For a
 fresh project run 000, 002, 003 for private storage, then 004.
 
+Apply [005](../migrations/005_smart_clip_plans.sql) after 004 and before deploying the smart clip studio and worker. It adds the job settings and persists the credit-based clip limit across worker retries.
+
 ## Configure the target
 
 Use the existing Vercel project `ai-clipper-ui` in team `toolstack1`, linked to
@@ -52,7 +54,13 @@ the exact deployed `/auth/callback` URL to the redirect allowlist. Confirm
 password/email sign-in works. Google sign-in also requires enabling and
 configuring that provider. These are Auth settings, not database migrations.
 For this release, the Site URL is `https://clipper.toolstackai.xyz` and the
-callback URL is `https://clipper.toolstackai.xyz/auth/callback`.
+callback URL is `https://clipper.toolstackai.xyz/auth/callback`. In Google Cloud,
+add the Supabase project's `/auth/v1/callback` URL as the authorized redirect
+URI. Set the optional server variable `GOOGLE_OAUTH_APP_ORIGIN` to the canonical
+app origin if Google sign-in should only be offered on that host.
+
+The worker accepts optional Actions secrets `YOUTUBE_COOKIES_B64` (a base64-encoded
+Netscape cookie file) and `YOUTUBE_PROXY_URL` for YouTube downloads.
 
 ## Observed production state
 
@@ -118,8 +126,8 @@ provider availability. It does not inspect Vercel variables or Auth redirects.
    queued, worker dispatch starts, and that exact job becomes completed.
 5. Play and download each clip. Open the downloaded MP4 and check that its
    selected timestamps match the source. Repeat with an owned direct video URL
-   and an accessible YouTube video. Select vertical framing and check that the
-   downloaded file is 540 × 960. Verify that the dashboard shows a 30-credit
+   and an accessible YouTube video. Check that both 9:16 framing modes produce
+   1080 × 1920 clips and that enabled captions are visible. Verify that the dashboard shows a 30-credit
    starter balance and that a video consumes one credit per started minute.
 6. With AI credentials configured, submit spoken video and confirm timed
    transcription and AI selection complete; preview-only success does not

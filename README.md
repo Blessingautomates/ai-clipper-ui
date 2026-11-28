@@ -5,14 +5,15 @@ and a Python / FFmpeg worker dispatched through GitHub Actions.
 
 The dashboard accepts individual YouTube videos, direct public video URLs
 (up to 256 MB), and private MP4 uploads (up to 100 MB, subject to the existing
-bucket's limit). Sources can be up to 30 minutes. Choose original aspect ratio
-or a 9:16 center crop in the upload studio.
-The worker renders up to three browser-compatible H.264/AAC MP4s, verifies them
+bucket's limit). Sources can be up to 30 minutes. The upload studio offers
+original framing, a 1080 × 1920 smart crop or blur backdrop, and optional burned-in captions.
+The worker renders browser-compatible H.264/AAC MP4s, verifies them
 by decoding, and uploads them to private storage. Owners can play and download
 clips through five-minute signed links.
 
 With an OpenAI key (or another analysis provider plus an OpenAI Whisper key), the worker
-transcribes downloaded audio and selects clips from timed speech. Without
+transcribes downloaded audio and finds non-overlapping clips across the timed speech.
+AI Auto-Detect is the default. A manual cap and a short priority prompt are optional. Without
 analysis credentials, it renders explicitly labelled preview selections.
 YouTube downloads use yt-dlp with Node 22 for JavaScript challenges and require
 a finished video with a downloadable single-file format. Availability depends
@@ -21,8 +22,9 @@ on YouTube and the worker's network. The studio also shows remaining credits.
 The first balance lookup or submission grants 30 credits per account. The
 worker verifies source duration and holds one credit per started minute before
 transcription, analysis, or rendering. A failed job automatically refunds any
-hold. A submitted video with a nonzero but insufficient balance receives its
-failure message after the duration check.
+hold. The balance at reservation also caps how many clips the worker can render, up to 30 per job.
+Completed jobs show how many additional strong moments the analyzer found when the plan was capped.
+A submitted video with a nonzero but insufficient balance receives its failure message after the duration check.
 
 ## Local setup
 
@@ -61,6 +63,9 @@ signatures, and owner isolation. Transcription/AI tests use fixture provider
 responses and real FFmpeg audio extraction/rendering; they do not establish
 that live provider credentials work.
 
+Run `npm run test:studio-dom` with jsdom installed, or set `CLIPPER_DOM_TEST_RUNTIME`
+to an existing directory with jsdom in its `node_modules`.
+
 For an owned direct URL, render without queue/storage writes:
 
 ```bash
@@ -69,8 +74,8 @@ python3 worker.py --url 'https://YOUR-HOST/owned-video.mp4' --render-dir /tmp/cl
 
 ## Deployment
 
-Apply [migration 004](migrations/004_credit_metering.sql) after 002 as part of
-the coordinated app and worker release described in the deployment checklist.
+Apply [migration 004](migrations/004_credit_metering.sql) after 002, then apply
+[migration 005](migrations/005_smart_clip_plans.sql) before releasing the studio and worker.
 Follow [the application deployment checklist](docs/DEPLOYMENT.md).
 The current [local audit and exact go-live setup](docs/LOCAL_AUDIT_AND_GO_LIVE.md)
 documents provider selection, Auth, existing-project checks, and fresh-project SQL.

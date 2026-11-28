@@ -14,6 +14,7 @@ const { PGlite } = runtimeRequire('@electric-sql/pglite');
 const migration = await readFile(new URL('../migrations/002_clip_jobs_reconciliation.sql', import.meta.url), 'utf8');
 const bootstrap = await readFile(new URL('../migrations/000_fresh_clip_jobs.sql', import.meta.url), 'utf8');
 const metering = await readFile(new URL('../migrations/004_credit_metering.sql', import.meta.url), 'utf8');
+const smartPlans = await readFile(new URL('../migrations/005_smart_clip_plans.sql', import.meta.url), 'utf8');
 const verification = await readFile(new URL('../docs/002_clip_jobs_verification.sql', import.meta.url), 'utf8');
 const ownerA = '00000000-0000-0000-0000-000000000001';
 const ownerB = '00000000-0000-0000-0000-000000000002';
@@ -96,6 +97,39 @@ test('metering preserves legacy jobs and initializes one private starter grant p
       VALUES ($1, 'https://example.com/bypass')`, [ownerA]), { code: '42501' });
     await assert.rejects(asRole(db, 'authenticated', ownerA, 'SELECT public.hold_job_credits($1, 1, 1)', [id]), { code: '42501' });
     await assert.rejects(asRole(db, 'authenticated', ownerA, `SELECT public.queue_credit_job('https://example.com/a', 'square')`), { code: '22023' });
+  } finally { await db.close(); }
+});
+
+test('smart clip capacity uses the balance before a single duration charge and survives a retry', async () => {
+  const db = await baseline();
+  try {
+    for (const sql of [migration, metering, smartPlans]) await db.exec(sql);
+    const owner = (sql, params) => asRole(db, 'authenticated', ownerA, sql, params);
+    const worker = (sql, params) => asRole(db, 'service_role', null, sql, params);
+    const remaining = async () => (await owner('SELECT public.get_credit_balance() AS balance')).rows[0].balance;
+    assert.equal(await remaining(), 30);
+    await db.query('UPDATE public.user_balances SET credits_remaining = 6 WHERE user_id = $1', [ownerA]);
+    const job = (await owner(`SELECT * FROM public.queue_credit_job('https://example.com/a.mp4',
+      'blur_backdrop', true, 5, 'Opening reveal')`)).rows[0];
+    assert.equal(job.user_id, ownerA);
+    assert.equal(job.framing, 'blur_backdrop');
+    assert.equal(job.burn_captions, true);
+    assert.equal(job.clip_limit, 5);
+    assert.equal(job.priority_prompt, 'Opening reveal');
+    assert.equal((await worker('SELECT id FROM public.claim_job()')).rows[0].id, job.id);
+    const reserveSql = 'SELECT public.reserve_clip_job_credits($1, $2, $3) AS reservation';
+    const reserve = async (attempt) => (await worker(reserveSql, [job.id, attempt, 120001])).rows[0].reservation;
+    await assert.rejects(owner(reserveSql, [job.id, 1, 120001]), { code: '42501' });
+    assert.deepEqual(await reserve(1), { status: 'held', clip_capacity: 6 });
+    assert.equal(await remaining(), 3);
+    await worker("UPDATE public.clip_jobs SET processing_started_at = now() - interval '1 hour' WHERE id = $1", [job.id]);
+    await worker('SELECT public.reap_stale_jobs()');
+    await db.query('UPDATE public.user_balances SET credits_remaining = 1 WHERE user_id = $1', [ownerA]);
+    assert.equal((await worker('SELECT attempts FROM public.claim_job()')).rows[0].attempts, 2);
+    assert.deepEqual(await reserve(1), { status: 'stale' });
+    assert.deepEqual(await reserve(2), { status: 'held', clip_capacity: 6 });
+    await worker("UPDATE public.clip_jobs SET status = 'failed', processing_started_at = NULL WHERE id = $1", [job.id]);
+    assert.equal(await remaining(), 4);
   } finally { await db.close(); }
 });
 

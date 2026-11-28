@@ -20,6 +20,13 @@ export async function GET(request) {
   const type = requestUrl.searchParams.get('type');
   const next = requestUrl.searchParams.get('next') || '/dashboard';
 
+  if (requestUrl.searchParams.has('error') || requestUrl.searchParams.has('error_code')) {
+    const errorCode = requestUrl.searchParams.get('error_code');
+    const failure = ['otp_expired', 'flow_state_expired'].includes(errorCode) ? 'invalid_link'
+      : requestUrl.searchParams.get('error') === 'access_denied' ? 'google_cancelled' : 'google_unavailable';
+    return redirectAfterAuth(new URL(`/login?error=${failure}`, requestUrl));
+  }
+
   if (!code && !(tokenHash && ['email', 'signup'].includes(type))) {
     return redirectAfterAuth(
       new URL('/login?error=missing_code', request.url)

@@ -19,8 +19,15 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Invalid JSON request' }, { status: 400 });
     }
     const framing = body?.framing === undefined ? 'original' : body.framing;
-    if (!['original', 'vertical'].includes(framing)) {
-      return NextResponse.json({ error: 'Choose Original or 9:16 Vertical framing.' }, { status: 400 });
+    if (!['original', 'vertical', 'smart_crop', 'blur_backdrop'].includes(framing)) {
+      return NextResponse.json({ error: 'Choose Original, 9:16 Smart Crop, or 9:16 Blur Backdrop.' }, { status: 400 });
+    }
+    const burnCaptions = body?.burnCaptions === undefined ? false : body.burnCaptions;
+    const clipLimit = body?.clipLimit ?? null;
+    const priorityPrompt = body?.priorityPrompt === undefined ? '' : body.priorityPrompt;
+    if (typeof burnCaptions !== 'boolean' || typeof priorityPrompt !== 'string' || priorityPrompt.length > 500
+      || (clipLimit !== null && (!Number.isInteger(clipLimit) || clipLimit < 1 || clipLimit > 30))) {
+      return NextResponse.json({ error: 'Choose valid clip settings. The manual cap is 1–30 and the prompt limit is 500 characters.' }, { status: 400 });
     }
     let videoUrl = body?.videoUrl;
     if (body?.uploadPath !== undefined) {
@@ -47,7 +54,8 @@ export async function POST(request) {
     }
 
     const { data, error } = await supabase.rpc('queue_credit_job', {
-      p_video_url: videoUrl, p_framing: framing,
+      p_video_url: videoUrl, p_framing: framing, p_burn_captions: burnCaptions,
+      p_clip_limit: clipLimit, p_priority_prompt: priorityPrompt.trim(),
     }).single();
 
     if (error) {

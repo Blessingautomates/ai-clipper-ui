@@ -13,7 +13,7 @@ export default function HomePage() {
       <section className="hero section-shell">
         <div className="hero-copy"><span className="eyebrow hero-eyebrow"><span className="live-dot" /> YOUR CONTENT. MAIN CHARACTER ENERGY.</span>
           <h1>You make<br /> the content.<br /><span>We find</span><br /> <span className="hero-last">the <em>magic.</em><Sparkles className="hero-spark" aria-hidden="true" /></span></h1>
-          <p>Your long videos are full of great moments. Turn them into up to three attention-grabbing MP4 clips with AI that finds the hook and makes the cut.</p>
+          <p>Your long videos are full of great moments. Turn them into attention-grabbing MP4 clips with AI that finds the hook and makes the cut.</p>
           <div className="hero-actions"><Link href="/login?mode=signup" prefetch={false} className="button button-primary">Open your studio <ArrowRight size={18} /></Link><a href="#how-it-works" className="button button-outline"><Clapperboard size={17} /> See how it works</a></div>
           <div className="hero-limits"><span><Check size={14} /> MP4 uploads up to 100 MB</span><span><Check size={14} /> Direct video URLs</span><span><Check size={14} /> Up to 30 minutes</span></div>
           <p className="hero-note">Supports YouTube and direct video links up to 256 MB.</p>

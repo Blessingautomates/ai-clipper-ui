@@ -66,6 +66,8 @@ jobs:
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
           LLM_MAX_TRANSCRIPT_TOKENS: ${{ vars.LLM_MAX_TRANSCRIPT_TOKENS || '6000' }}
           CLIPS_STORAGE_BUCKET: ${{ vars.CLIPS_STORAGE_BUCKET || 'clips' }}
+          YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
+          YOUTUBE_PROXY_URL: ${{ secrets.YOUTUBE_PROXY_URL }}
           MAX_JOBS: ${{ inputs.max_jobs || '5' }}
         run: |
           python worker.py \

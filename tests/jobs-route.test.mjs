@@ -6,6 +6,7 @@ import vm from 'node:vm';
 const owner = '22222222-2222-4222-8222-222222222222';
 const jobId = '11111111-1111-4111-8111-111111111111';
 const path = `${owner}/${jobId}/attempt-1/clip-1.mp4`;
+const entry = { id: 'ledger-id', delta_credits: -3, reason: 'job_hold', created_at: '2026-11-11T00:00:00Z' };
 
 async function route(file, client) {
   const context = vm.createContext({ URL, process: { env: {} } });
@@ -26,6 +27,13 @@ function clientFor({ user = { id: owner }, job, dbError, signError } = {}) {
   const filters = [];
   const selections = [];
   const signed = [];
+  const ledgerFilters = [];
+  const ledger = {
+    select: () => ledger,
+    eq(name, value) { ledgerFilters.push([name, value]); return ledger; },
+    order: () => ledger,
+    limit: async () => ({ data: ledgerFilters.some(([key, value]) => key === 'user_id' && value === owner) ? [entry] : [] }),
+  };
   const row = job ?? { id: jobId, user_id: owner, status: 'completed', clips: [
     { clip_number: 1, storage_bucket: 'clips', object_path: path },
   ] };
@@ -37,10 +45,10 @@ function clientFor({ user = { id: owner }, job, dbError, signError } = {}) {
     maybeSingle: async () => ({ data: filters.every(([key, value]) => row[key] === value) ? row : null, error: dbError }),
   };
   return {
-    filters, selections, signed,
+    filters, selections, signed, ledgerFilters,
     auth: { getUser: async () => ({ data: { user }, error: null }) },
     rpc: async (name) => { assert.equal(name, 'get_credit_balance'); return { data: 27, error: null }; },
-    from: (name) => { assert.equal(name, 'clip_jobs'); return query; },
+    from: (name) => { if (name === 'credit_ledger') return ledger; assert.equal(name, 'clip_jobs'); return query; },
     storage: { from: (bucket) => ({ createSignedUrl: async (objectPath, expires, options) => {
       signed.push({ bucket, objectPath, expires, options: JSON.parse(JSON.stringify(options)) });
       return { data: { signedUrl: 'https://storage.example/private.mp4?token=expiring' }, error: signError };
@@ -71,6 +79,8 @@ test('job list requires authentication and explicitly filters by verified owner'
   assert.ok(client.selections[0].split(',').includes('framing'));
   assert.equal(response.body.jobs[0].framing, 'vertical');
   assert.equal(response.body.creditsRemaining, 27);
+  assert.deepEqual(client.ledgerFilters, [['user_id', owner]]);
+  assert.equal(response.body.creditLedger[0], entry);
   assert.equal(response.headers['Cache-Control'], 'private, no-store');
 });
 
@@ -79,7 +89,19 @@ test('another owner cannot view or sign clips', async () => {
   assert.equal((await clip(client)).status, 404);
   assert.equal(client.signed.length, 0);
   const { GET } = await route('../app/api/jobs/route.js', clientFor({ user: { id: 'other-owner' } }));
-  assert.equal((await GET()).body.jobs.length, 0);
+  const { body } = await GET();
+  assert.equal(body.jobs.length, 0);
+  assert.equal(body.creditLedger.length, 0);
+});
+
+test('numbered clips above three are playable when the stored object matches', async () => {
+  const object_path = path.replace('clip-1', 'clip-5');
+  const client = clientFor({ job: { id: jobId, user_id: owner, status: 'completed', clips: [
+    { clip_number: 5, storage_bucket: 'clips', object_path },
+  ] } });
+  assert.equal((await clip(client, '', '5')).status, 200);
+  assert.equal(client.signed[0].objectPath, object_path);
+  assert.equal((await clip(client, '', '31')).status, 404);
 });
 
 test('playback and download sign owned paths for five minutes without caching', async () => {

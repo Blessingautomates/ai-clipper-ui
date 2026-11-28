@@ -1,5 +1,7 @@
 """YouTube ingestion with a local yt-dlp substitute."""
 from pathlib import Path
+import base64
+import os
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -63,7 +65,7 @@ class YouTubeTests(unittest.TestCase):
             return lambda opts, *_args, **_kwargs: opts['match_filter'](info, incomplete=False)
 
         def blocked(*_args, **_kwargs):
-            raise DownloadError('private provider diagnostic')
+            raise DownloadError('Sign in to confirm you’re not a bot. See private provider diagnostic')
 
         def oversized(opts, *_args, **_kwargs):
             opts['progress_hooks'][0]({'downloaded_bytes': media.MAX_SOURCE_BYTES + 1})
@@ -71,7 +73,32 @@ class YouTubeTests(unittest.TestCase):
         for extract, message in ((metadata({'duration': 1801}), '30 minute limit'),
                                  (metadata({'duration': None}), 'verify the YouTube video duration'),
                                  (metadata({'live_status': 'is_live'}), 'finished YouTube video'),
-                                 (oversized, '256 MB limit'), (blocked, 'unavailable, private, restricted')):
+                                 (oversized, '256 MB limit'), (blocked, 'blocked the worker with a bot check')):
             with self.subTest(message=message), self.assertRaisesRegex(media.YouTubeSourceError, message) as raised:
                 self.run_download(extract)
             self.assertNotIn('private provider diagnostic', str(raised.exception))
+
+    def test_runtime_ipv4_cookie_file_and_proxy_are_scoped_to_extraction(self):
+        cookie = b'# Netscape HTTP Cookie File\n'
+        lookup = []
+
+        def extract(options, *_args, **_kwargs):
+            self.assertEqual(options['js_runtimes'], {'node': {}})
+            self.assertEqual(options['source_address'], '0.0.0.0')
+            self.assertEqual(options['proxy'], 'https://fixture.invalid:8443')
+            lookup.append(Path(options['cookiefile']))
+            self.assertEqual(lookup[0].read_bytes(), cookie)
+            Path(options['outtmpl']).write_bytes(b'fixture')
+
+        with patch.dict(os.environ, {'YOUTUBE_COOKIES_B64': base64.b64encode(cookie).decode(),
+                                     'YOUTUBE_PROXY_URL': 'https://fixture.invalid:8443'}):
+            self.assertEqual(self.run_download(extract), b'fixture')
+        self.assertFalse(lookup[0].exists())
+
+    def test_invalid_url_and_private_video_have_distinct_errors(self):
+        for diagnostic, message in [('Unsupported URL: https://bad.invalid', 'URL is invalid'),
+                                    ('Private video. Sign in', 'video is private')]:
+            def fail(*_args, **_kwargs):
+                raise DownloadError(diagnostic)
+            with self.assertRaisesRegex(media.YouTubeSourceError, message):
+                self.run_download(fail)

@@ -81,7 +81,8 @@ test('verified owner replaces forged userId; worker-owned state is omitted', asy
     status: 'completed', clips: [{ stolen: true }], attempts: 99, source_duration_ms: 1, credits_held: 0,
   });
   assert.equal(response.status, 200);
-  assert.deepEqual(client.inserted, [{ p_video_url: 'https://example.com/video', p_framing: 'original' }]);
+  assert.deepEqual(client.inserted, [{ p_video_url: 'https://example.com/video', p_framing: 'original',
+    p_burn_captions: false, p_clip_limit: null, p_priority_prompt: '' }]);
   assert.equal(response.body.job.id, 'job-id');
   assert.equal(response.body.job.user_id, 'verified-owner');
 });
@@ -109,7 +110,24 @@ test('single YouTube video variants normalize to a watch URL and preserve vertic
     const { response, client } = await generate({ videoUrl, framing: 'vertical' });
     assert.equal(response.status, 200);
     assert.equal(response.body.job.framing, 'vertical');
-    assert.deepEqual(client.inserted, [{ p_video_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', p_framing: 'vertical' }]);
+    assert.deepEqual(client.inserted, [{ p_video_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', p_framing: 'vertical',
+      p_burn_captions: false, p_clip_limit: null, p_priority_prompt: '' }]);
+  }
+});
+
+test('generation persists studio preferences and rejects invalid caps, captions, and prompts', async () => {
+  const videoUrl = 'https://example.com/source.mp4';
+  for (const framing of ['smart_crop', 'blur_backdrop']) {
+    const { response, client } = await generate({ videoUrl, framing, burnCaptions: true, clipLimit: 5, priorityPrompt: '  The reveal at 1:07  ' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(client.inserted, [{ p_video_url: videoUrl, p_framing: framing, p_burn_captions: true,
+      p_clip_limit: 5, p_priority_prompt: 'The reveal at 1:07' }]);
+  }
+  for (const settings of [{ clipLimit: 0 }, { clipLimit: 31 }, { clipLimit: 1.5 }, { clipLimit: '3' }, { burnCaptions: 'on' },
+    { priorityPrompt: null }, { priorityPrompt: 'a'.repeat(501) }]) {
+    const { response, client } = await generate({ videoUrl, ...settings });
+    assert.equal(response.status, 400);
+    assert.equal(client.inserted.length, 0);
   }
 });
 

@@ -7,7 +7,7 @@ import "./studio-sidebar.css";
 
 export const metadata = {
   title: "ToolStack Clipper — Creator Studio",
-  description: "Turn MP4 uploads, YouTube videos, and direct video URLs into up to three downloadable clips with ToolStack Clipper.",
+  description: "Turn MP4 uploads, YouTube videos, and direct video URLs into downloadable clips with ToolStack Clipper.",
 };
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1 };

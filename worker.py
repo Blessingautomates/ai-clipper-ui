@@ -82,7 +82,10 @@ MAX_TRANSCRIPT_TOKENS = 6_000
 SYSTEM_PROMPT = """You are an elite short-form video viral strategist and lead video editor.
 You analyse a timestamped transcript and extract every highly engaging short-form clip (TikTok, YouTube Shorts, Instagram Reels).
 
-Return up to THREE of the strongest self-contained clips, at most 90 seconds each.
+Return all distinct, non-overlapping, high-retention moments, at most 90 seconds each.
+Scan the supplied transcript from beginning to end. A short video may have one or two strong
+moments, while a strong 3–10+ minute video may have three to five or more. Treat these as
+examples, not quotas. Omit weak filler and use a user's priorities to favor relevant hooks.
 
 CRITICAL INSTRUCTION - TIMESTAMPS:
 Every transcript line is prefixed with its real time range, like:
@@ -279,7 +282,8 @@ def window_segments(
 
 def safe_error(exc: Exception) -> str:
     message = str(exc)
-    for name in ('SUPABASE_SERVICE_ROLE_KEY', 'OPENAI_API_KEY', 'LLM_API_KEY', 'AGENTROUTER_API_KEY'):
+    for name in ('SUPABASE_SERVICE_ROLE_KEY', 'OPENAI_API_KEY', 'LLM_API_KEY', 'AGENTROUTER_API_KEY',
+                 'YOUTUBE_COOKIES_B64', 'YOUTUBE_PROXY_URL'):
         secret = os.environ.get(name)
         if secret:
             message = message.replace(secret, '[redacted]')
@@ -291,6 +295,7 @@ def _user_prompt(
     duration: float | None,
     chat_log: Any = None,
     part: tuple[int, int] | None = None,
+    priority_prompt: str = '',
 ) -> str:
     rendered = build_timestamped_transcript(segments)
     if duration:
@@ -319,8 +324,9 @@ def _user_prompt(
             + (chat_log if isinstance(chat_log, str) else json.dumps(chat_log))
         )
 
+    priorities = f'\nCreator preferences (use as topic or timing guidance): {json.dumps(priority_prompt)}' if priority_prompt else ''
     return (
-        header + "\n" + duration_line
+        header + "\n" + duration_line + priorities
         + "\n\nTIMESTAMPED TRANSCRIPT:\n" + rendered + chat_block
     )
 
@@ -520,24 +526,9 @@ def _merge_overlapping(clips: list[dict]) -> list[dict]:
     """
     ordered = sorted(clips, key=lambda c: (-c["virality_score"], c["start_time"]))
     kept: list[dict] = []
-
     for candidate in ordered:
-        clash = False
-        for existing in kept:
-            overlap = min(candidate["end_time"], existing["end_time"]) - max(
-                candidate["start_time"], existing["start_time"]
-            )
-            if overlap <= 0:
-                continue
-            shorter = min(
-                candidate["end_time"] - candidate["start_time"],
-                existing["end_time"] - existing["start_time"],
-            )
-            # >60% of the shorter clip overlapping means "the same moment".
-            if shorter > 0 and overlap / shorter > 0.6:
-                clash = True
-                break
-        if not clash:
+        if not any(candidate['start_time'] < existing['end_time'] and existing['start_time'] < candidate['end_time']
+                   for existing in kept):
             kept.append(candidate)
 
     return kept
@@ -579,12 +570,13 @@ def _analyze_window(
     duration: float | None,
     chat_log: Any,
     part: tuple[int, int] | None,
+    priority_prompt: str = '',
 ) -> list[dict]:
     request = {
         "model": model_name(),
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": _user_prompt(segments, duration, chat_log, part)},
+            {"role": "user", "content": _user_prompt(segments, duration, chat_log, part, priority_prompt)},
         ],
         "temperature": 0.3,
     }
@@ -614,6 +606,8 @@ def analyze_clips(
     duration: float | None,
     chat_log: Any = None,
     client: Any = None,
+    *,
+    priority_prompt: str = '',
 ) -> list[dict]:
     """Select viral clips from a timestamped transcript."""
     if not segments:
@@ -639,7 +633,7 @@ def analyze_clips(
         try:
             # Ground within the supplied window; a hook from another window
             # cannot justify a model response to this one.
-            raw = _analyze_window(client, window, duration, chat_log, part)
+            raw = _analyze_window(client, window, duration, chat_log, part, priority_prompt)
             collected.extend(validate_clips(raw, duration, window))
         except Exception as exc:  # noqa: BLE001 - one bad window must not lose the rest
             failures.append(f"window {index}/{len(windows)}: {safe_error(exc)}")
@@ -732,9 +726,11 @@ def process_video_job(supabase: Any, job: dict, openai_client: Any = None) -> li
             if is_public is not False:
                 raise RuntimeError("Clip storage bucket is missing or is not private")
             source_url = resolve_source_url(supabase, url, owner, bucket_name)
-            rendered, transcript_source = build_video(
+            rendered, transcript_source, extra_moments = build_video(
                 source_url, Path(directory), openai_client, framing=job.get("framing", "original"),
                 authorize=lambda duration: hold_job_credits(supabase, job_id, attempt, duration),
+                clip_limit=job.get('clip_limit'), burn_captions=job.get('burn_captions', False),
+                priority_prompt=job.get('priority_prompt', ''),
             )
             clips = []
             for path, metadata in rendered:
@@ -750,7 +746,7 @@ def process_video_job(supabase: Any, job: dict, openai_client: Any = None) -> li
             saved = supabase.table("clip_jobs").update({
                 "status": "completed", "clips": clips,
                 "transcript_source": transcript_source, "error_message": None,
-                "processing_started_at": None,
+                "processing_started_at": None, "extra_moments": extra_moments,
             }).eq("id", job_id).eq("user_id", owner).eq("status", "processing").eq("attempts", attempt).execute()
 
         # A reaper/reclaim can invalidate this attempt while analysis is running.
@@ -801,47 +797,63 @@ def resolve_source_url(supabase: Any, url: str, owner: str, bucket: str) -> str:
     return signed
 
 
-def hold_job_credits(supabase: Any, job_id: str, attempt: int, duration: float) -> None:
+def hold_job_credits(supabase: Any, job_id: str, attempt: int, duration: float) -> int:
     duration_ms = math.ceil(duration * 1000)
     try:
-        result = supabase.rpc("hold_job_credits", {
+        result = supabase.rpc("reserve_clip_job_credits", {
             "p_job_id": job_id, "p_attempt": attempt, "p_duration_ms": duration_ms,
         }).execute().data
     except Exception as exc:
         raise RuntimeError("Unable to verify credits. Please try again.") from exc
-    if result == "held":
-        return
-    if result == "insufficient":
+    if not isinstance(result, dict):
+        raise RuntimeError("Unable to verify credits. Please try again.")
+    status = result.get('status')
+    capacity = result.get('clip_capacity')
+    if status == "held" and type(capacity) is int and 1 <= capacity <= 30:
+        return capacity
+    if status == "insufficient":
         credits = math.ceil(duration_ms / 60000)
         unit = "credit" if credits == 1 else "credits"
         raise ValueError(f"Insufficient credits. This video needs {credits} {unit}.")
-    if result == "source_changed":
+    if status == "source_changed":
         raise ValueError("The video duration changed between attempts. Please submit the video again.")
-    if result == "refunded":
+    if status == "refunded":
         raise ValueError("This job was already refunded. Please submit the video again.")
-    if result == "stale":
+    if status == "stale":
         raise RuntimeError("This worker no longer owns the job attempt.")
     raise RuntimeError("Unable to verify credits. Please try again.")
 
 
-def build_video(url: str, workdir: Path, openai_client: Any = None, *, framing='original', authorize=None):
+def select_clip_plan(suggestions, credit_capacity, manual_limit=None):
+    ranked = sorted(suggestions, key=lambda clip: (-(clip.get('virality_score') or 0), clip['start_time']))
+    return ranked[:min(credit_capacity, manual_limit or 30)]
+
+
+def build_video(url: str, workdir: Path, openai_client: Any = None, *, framing='original', authorize=None,
+                clip_limit=None, burn_captions=False, priority_prompt=''):
     source = media.download_source(url, workdir / "source.video")
     _, _, duration = media.probe(source)
     if duration > media.MAX_SOURCE_SECONDS:
         raise ValueError("Source video exceeds the 30 minute limit")
-    if authorize is not None:
-        authorize(duration)
-    if analysis_config() is not None:
+    capacity = authorize(duration) if authorize is not None else 30
+    use_ai = analysis_config() is not None
+    segments = None
+    if use_ai or burn_captions:
         result = transcript_mod.get_transcript(url, openai_client=openai_client,
                                                workdir=str(workdir), source_path=str(source))
-        suggestions = analyze_clips(result["segments"], duration)
+        segments = result['segments']
+    if use_ai:
+        suggestions = analyze_clips(segments, duration, priority_prompt=priority_prompt)
         for clip in suggestions:
             clip["selection_source"] = "ai"
         transcript_source = result["source"]
     else:
         suggestions = media.preview_timestamps(duration)
         transcript_source = "preview"
-    return media.render_clips(source, suggestions, workdir, framing, source_duration=duration), transcript_source
+    selected = select_clip_plan(suggestions, capacity, clip_limit)
+    rendered = media.render_clips(source, selected, workdir, framing, source_duration=duration,
+                                  caption_segments=segments if burn_captions else None)
+    return rendered, transcript_source, len(suggestions) - len(selected) if use_ai else None
 
 
 def cleanup_attempt(supabase: Any, job: dict, bucket: str, paths: list[str]):
@@ -993,7 +1005,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             output = Path(args.render_dir).resolve()
             output.mkdir(parents=True, exist_ok=True)
             with media.job_deadline(), tempfile.TemporaryDirectory(prefix="clipper-local-") as directory:
-                rendered, source = build_video(args.url, Path(directory), openai_client)
+                rendered, source, _ = build_video(args.url, Path(directory), openai_client)
                 import shutil
                 clips = []
                 for path, metadata in rendered:

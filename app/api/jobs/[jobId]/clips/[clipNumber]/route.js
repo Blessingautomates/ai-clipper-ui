@@ -7,7 +7,7 @@ export async function GET(request, { params }) {
     const { data: { user }, error: authError } = await supabase.auth.getUser();
     if (authError || !user) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
     const { jobId, clipNumber } = await params;
-    if (!/^[0-9a-f-]{36}$/i.test(jobId) || !/^[1-3]$/.test(clipNumber)) {
+    if (!/^[0-9a-f-]{36}$/i.test(jobId) || !/^(?:[1-9]|[12][0-9]|30)$/.test(clipNumber)) {
       return NextResponse.json({ error: 'Clip not found' }, { status: 404 });
     }
     // Explicit ownership filter even before RLS is reconciled by migration 002.
@@ -21,7 +21,7 @@ export async function GET(request, { params }) {
     const escapedPrefix = `${user.id}/${jobId}/`;
     if (!clip || clip.storage_bucket !== bucket || typeof clip.object_path !== 'string'
       || !clip.object_path.startsWith(escapedPrefix)
-      || !/^attempt-[1-9]\d*\/clip-[1-3]\.mp4$/.test(clip.object_path.slice(escapedPrefix.length))) {
+      || !new RegExp(`^attempt-[1-9]\\d*/clip-${clipNumber}\\.mp4$`).test(clip.object_path.slice(escapedPrefix.length))) {
       return NextResponse.json({ error: 'Clip not found' }, { status: 404 });
     }
     const download = new URL(request.url).searchParams.get('download') === '1';

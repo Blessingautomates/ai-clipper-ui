@@ -5,11 +5,11 @@ import { ArrowRight, Check, Clapperboard, CloudUpload, FileVideo, Film, Link as 
 import { createClient } from '@/utils/supabase/client';
 import { ClipCard, type Clip } from '@/components/clip-card';
 import { PipelineTracker } from '@/components/pipeline-tracker';
-import { browserNotificationChange, StudioSidebar, type ActivityEntry, type HistoryEntry } from '@/components/studio-sidebar';
+import { browserNotificationChange, StudioSidebar, type ActivityEntry, type CreditEntry, type HistoryEntry } from '@/components/studio-sidebar';
 import { errorMessage, readResponse, StudioRequestError } from '@/lib/studio-api';
 import { completedTransitions, HISTORY_FILTERS, isActiveJob, isStudioJobVisible, jobActivityTransitions, visibleJobNotice, type HistoryFilter, type WorkspaceView } from '@/lib/studio-jobs.mjs';
 
-type Job = { id: string; video_url: string; status: string; clips?: Clip[]; created_at?: string; transcript_source?: string; error_message?: string; stage?: string; current_stage?: string; processing_stage?: string; processing_started_at?: string | null; credits_held?: number | null; framing?: string };
+type Job = { id: string; video_url: string; status: string; clips?: Clip[]; created_at?: string; transcript_source?: string; error_message?: string; stage?: string; current_stage?: string; processing_stage?: string; processing_started_at?: string | null; credits_held?: number | null; framing?: string; extra_moments?: number | null };
 type Notice = { jobId: string; message: string };
 
 const statusLabels = new Map([['pending', 'Queued'], ['queued', 'Queued'], ['processing', 'Processing'], ['completed', 'Clips ready'], ['failed', 'Processing failed']]);
@@ -35,7 +35,12 @@ export default function Dashboard() {
   const [videoUrl, setVideoUrl] = useState('');
   const [inputMode, setInputMode] = useState('upload');
   const [framing, setFraming] = useState('original');
+  const [burnCaptions, setBurnCaptions] = useState(false);
+  const [clipCountMode, setClipCountMode] = useState('auto');
+  const [manualClipLimit, setManualClipLimit] = useState('3');
+  const [priorityPrompt, setPriorityPrompt] = useState('');
   const [creditsRemaining, setCreditsRemaining] = useState<number | null>(null);
+  const [creditLedger, setCreditLedger] = useState<CreditEntry[] | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const uploaded = useRef<{ file: File; path: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -47,6 +52,7 @@ export default function Dashboard() {
   const [pollError, setPollError] = useState('');
   const [sessionCheckNeeded, setSessionCheckNeeded] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState('');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [toast, setToast] = useState('');
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
@@ -96,6 +102,7 @@ export default function Dashboard() {
         previousStatuses.current = new Map(nextJobs.map((job) => [job.id, job.status]));
         setJobs(nextJobs);
         setCreditsRemaining(data.creditsRemaining ?? null);
+        setCreditLedger(data.creditLedger ?? null);
         setPollError('');
         setSessionCheckNeeded(false);
       }
@@ -186,7 +193,8 @@ export default function Dashboard() {
       } else setUploadPhase('Submitting your video URL…');
       const data = await readResponse(await fetch('/api/generate', {
         signal: AbortSignal.timeout(20000), method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...body, framing }),
+        body: JSON.stringify({ ...body, framing, burnCaptions, priorityPrompt,
+          clipLimit: clipCountMode === 'manual' ? Number(manualClipLimit) : null }),
       }));
       // A poll can see the new job while the submit response is still waiting on worker dispatch.
       if (!jobsWithActivity.current.has(data.job.id)) {
@@ -230,11 +238,12 @@ export default function Dashboard() {
 
   async function signOut() {
     setSigningOut(true);
+    setSignOutError('');
     try {
       const { error } = await createClient().auth.signOut({ scope: 'local' });
       if (error) throw error;
       window.location.replace('/login');
-    } catch { setToast('Unable to sign out. Please try again.'); setSigningOut(false); }
+    } catch { setSignOutError('Unable to sign out. Please try again.'); setSigningOut(false); }
   }
 
   const queueNotice = visibleJobNotice(notice, jobs);
@@ -258,17 +267,20 @@ export default function Dashboard() {
   const activeCount = jobs.filter(isActiveJob).length;
   const readyCount = creations.reduce((sum, { history }) => sum + (history.status === 'completed' ? history.clipCount : 0), 0);
   const visibleCreations = creations.filter(({ job }) => isStudioJobVisible(job, activeView, historyFilter));
+  const sourceSelected = inputMode === 'upload' ? !!videoFile : !!videoUrl.trim();
 
   return <div className="studio-shell">
     <a className="skip-link" href="#studio-main">Skip to studio</a>
     <StudioSidebar
       creditsRemaining={creditsRemaining}
+      creditLedger={creditLedger}
       history={creations.map(({ history }) => history)}
       loading={loading}
       activity={activity}
       activeView={activeView}
       selectedJob={selectedJob}
       signingOut={signingOut}
+      signOutError={signOutError}
       onNewUpload={() => openView('upload')}
       onHistory={() => openView('history')}
       onSelectJob={openJob}
@@ -284,21 +296,42 @@ export default function Dashboard() {
         </div>
       </div>
       {activeView === 'upload' && <form onSubmit={handleGenerate} className="upload-studio" aria-busy={submitting}>
-        <div className="upload-heading"><div className="upload-title"><span className="studio-icon"><CloudUpload size={24} /></span><div><h2 id="studio-upload-title" tabIndex={-1}>Upload studio</h2><p>Your next great clip starts here.</p></div></div><span className="upload-tag"><Sparkles size={13} /> UP TO 3 CLIPS</span></div>
+        <div className="upload-heading"><div className="upload-title"><span className="studio-icon"><CloudUpload size={24} /></span><div><h2 id="studio-upload-title" tabIndex={-1}>Upload studio</h2><p>Your next great clip starts here.</p></div></div></div>
         <div className="upload-body"><div className="upload-source"><div className="segmented-control" aria-label="Video source"><button type="button" disabled={submitting} aria-pressed={inputMode === 'upload'} className={inputMode === 'upload' ? 'selected' : ''} onClick={() => setInputMode('upload')}><CloudUpload size={16} /> Upload MP4</button><button type="button" disabled={submitting} aria-pressed={inputMode === 'url'} className={inputMode === 'url' ? 'selected' : ''} onClick={() => setInputMode('url')}><LinkIcon size={16} /> Video URL</button></div>
           {inputMode === 'upload' ? <div className={`drop-zone ${dragging ? 'dragging' : ''} ${videoFile ? 'has-file' : ''}`} onDragOver={(event) => { event.preventDefault(); if (!submitting) setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); if (!submitting) chooseFile(event.dataTransfer.files[0] || null); }}>
             <input ref={fileInput} id="video-file" type="file" aria-label="Choose an MP4 file" tabIndex={-1} accept="video/mp4,.mp4" disabled={submitting} onChange={(event) => chooseFile(event.target.files?.[0] || null)} className="visually-hidden" />
             {videoFile ? <><span className="drop-icon selected-file-icon"><FileVideo size={26} /></span><div className="selected-file"><strong>{videoFile.name}</strong><span>{(videoFile.size / 1024 / 1024).toFixed(1)} MB · MP4 · Ready to upload <Check size={12} /></span></div><button type="button" className="remove-file" disabled={submitting} aria-label="Remove selected file" onClick={() => { chooseFile(null); if (fileInput.current) fileInput.current.value = ''; }}><X size={17} /></button></> : <><span className="drop-icon"><Plus size={27} /></span><strong>Drop your video here</strong><span>or <button type="button" disabled={submitting} onClick={() => fileInput.current?.click()}>browse files</button></span><small>MP4 · up to 100 MB · up to 30 min</small></>}
           </div> : <div className="url-source field"><label htmlFor="video-url">YouTube or direct video URL</label><div className="url-input"><LinkIcon size={18} /><input id="video-url" type="url" required disabled={submitting} maxLength={4096} value={videoUrl} onChange={(event) => setVideoUrl(event.target.value)} placeholder="https://example.com/video.mp4" /></div><p>Use a public YouTube video or a direct file link. Up to 256 MB and 30 min.</p></div>}
-          <div className="studio-framing field">
-            <label htmlFor="clip-framing">Clip framing</label>
-            <select id="clip-framing" value={framing} onChange={(event) => setFraming(event.target.value)} disabled={submitting}>
-              <option value="original">Original aspect ratio</option>
-              <option value="vertical">9:16 Vertical center crop</option>
-            </select>
+          {sourceSelected && <fieldset className="studio-clip-settings" disabled={submitting}>
+            <legend>Clip settings</legend>
+            <div className="field"><label htmlFor="clip-framing">Clip framing</label>
+              <select id="clip-framing" value={framing} onChange={(event) => setFraming(event.target.value)}>
+                <option value="original">Original</option>
+                <option value="smart_crop">9:16 Smart Crop</option>
+                <option value="blur_backdrop">9:16 Blur Backdrop</option>
+              </select>
+              {framing === 'smart_crop' && <p>Trims detected black bars and center-crops to 1080 × 1920.</p>}
+              {framing === 'blur_backdrop' && <p>Centers the full video on a blurred vertical background.</p>}
+            </div>
+            <div className="field"><label htmlFor="burn-captions">Burned-in captions</label>
+              <select id="burn-captions" value={burnCaptions ? 'on' : 'off'} onChange={(event) => setBurnCaptions(event.target.value === 'on')}>
+                <option value="off">Off</option><option value="on">On</option>
+              </select>
+            </div>
+            <div className="field"><label htmlFor="clip-count-mode">Clip count</label>
+              <select id="clip-count-mode" value={clipCountMode} onChange={(event) => setClipCountMode(event.target.value)}>
+                <option value="auto">AI Auto-Detect</option><option value="manual">Manual cap</option>
+              </select>
+            </div>
+            {clipCountMode === 'manual' && <div className="field"><label htmlFor="clip-limit">Maximum clips</label>
+              <input id="clip-limit" type="number" min={1} max={30} required value={manualClipLimit} onChange={(event) => setManualClipLimit(event.target.value)} />
+            </div>}
+            <div className="field studio-priority"><label htmlFor="clip-priority">Moments to prioritize <small>Optional</small></label>
+              <textarea id="clip-priority" rows={2} maxLength={500} value={priorityPrompt} onChange={(event) => setPriorityPrompt(event.target.value)} placeholder="Try a topic, emotional hook, or timestamp" />
+            </div>
             <p aria-live="polite">{creditsRemaining === null ? 'Credits unavailable' : `${creditsRemaining} ${creditsRemaining === 1 ? 'credit' : 'credits'} remaining`}. Each started minute uses 1 credit.</p>
-          </div>
-        </div><div className="upload-info"><span className="eyebrow accent">YOUR CONTENT, REIMAGINED</span><h3>One video.<br /><span>More possibilities.</span></h3><p>AI finds the hooks. FFmpeg makes the cuts. You pick your next post.</p><button type="submit" disabled={submitting} className="button button-primary">{submitting ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}{submitting ? 'Creating your job…' : 'Generate clips'}{!submitting && <ArrowRight size={16} />}</button><small><ShieldCheck size={13} /> Use a video you have permission to process.</small></div></div>
+          </fieldset>}
+        </div><div className="upload-info"><span className="eyebrow accent">YOUR CONTENT, REIMAGINED</span><h3>One video.<br /><span>More possibilities.</span></h3><p>AI finds the hooks. FFmpeg makes the cuts. You pick your next post.</p><button type="submit" disabled={submitting || !sourceSelected} className="button button-primary">{submitting ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}{submitting ? 'Creating your job…' : 'Generate clips'}{!submitting && <ArrowRight size={16} />}</button><small><ShieldCheck size={13} /> Use a video you have permission to process.</small></div></div>
         {submitting && <div className="upload-feedback" role="status"><LoaderCircle className="spin" size={16} /><span>{uploadPhase}</span><div className="indeterminate-progress"><i /></div></div>}
       </form>}
       {activeView === 'upload' && error && <p role="alert" className="alert alert-error">{error}</p>}
@@ -324,6 +357,7 @@ export default function Dashboard() {
             {queueNotice?.jobId === job.id && <p role="status" className="job-notice">{queueNotice.message}</p>}
             {isActiveJob(job) && <PipelineTracker key={`${job.id}-${job.status}`} job={job} subscribed={subscribed.has(job.id)} onToggleNotification={() => toggleNotification(job.id)} />}
             {job.status === 'failed' && <p role="alert" className="alert alert-error job-error">{job.error_message || 'Unable to process this video. Check the URL and try again.'}</p>}
+            {job.status === 'completed' && !!job.extra_moments && <p role="status" className="job-notice">Generated {clips.length} {clips.length === 1 ? 'clip' : 'clips'} · {job.extra_moments} more strong {job.extra_moments === 1 ? 'moment' : 'moments'} detected. Use AI Auto-Detect or a higher cap and enough credits to generate more.</p>}
             {job.status === 'completed' && <div className="job-results"><div className="results-heading"><span><Sparkles size={15} /> {clips.length} {clips.length === 1 ? 'clip' : 'clips'} ready for their next chapter</span><p>{job.transcript_source === 'whisper' ? 'Selected from a timed speech transcript' : job.transcript_source === 'preview' ? 'Automatic preview clips' : 'Video processed'}</p></div><div className="clips-grid">{clips.map((clip) => <ClipCard key={clip.clip_number} jobId={job.id} clip={clip} />)}</div>{!clips.length && <p className="alert">No downloadable clips were returned for this job.</p>}</div>}
           </section>;
         })}

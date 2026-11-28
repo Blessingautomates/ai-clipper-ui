@@ -441,7 +441,7 @@ def get_transcript(
     if video_id:
         try:
             segments, language = _captions_segments(video_id, languages)
-            duration = _probe_metadata_duration(url)
+            duration = _probe_metadata_duration(url) if source_path is None else None
             if not duration:
                 duration = segments[-1]["end"] if segments else None
             return {

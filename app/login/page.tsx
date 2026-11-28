@@ -2,7 +2,6 @@
 
 import { Suspense, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { createClient } from '@/utils/supabase/client';
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, LoaderCircle, ShieldCheck, Sparkles } from 'lucide-react';
 import { Brand } from '@/components/brand';
@@ -27,7 +26,9 @@ function LoginForm() {
   const callbackError = params.get('error');
   const visibleError = error || (!dismissCallbackError && (callbackError === 'missing_code'
     || callbackError === 'invalid_link' ? 'Sign-in link is missing or expired. Please sign in again.'
-    : callbackError === 'unavailable' ? 'Sign-in is temporarily unavailable. Please try again.' : callbackError?.slice(0, 300)));
+    : callbackError === 'unavailable' ? 'Sign-in is temporarily unavailable. Please try again.'
+    : callbackError === 'google_cancelled' ? 'Google sign-in was cancelled. You can try again or sign in with email.'
+    : callbackError === 'google_unavailable' ? 'Google sign-in could not be completed. Try again or sign in with email.' : null));
 
   const handleGoogleLogin = async () => {
     setLoading(true);
@@ -35,13 +36,10 @@ function LoginForm() {
     setError(null);
     setMessage(null);
     try {
-      const { error } = await createClient().auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: `${window.location.origin}/auth/callback`,
-        },
-      });
-      if (error) throw error;
+      const { url } = await readResponse(await fetch('/api/auth/google', {
+        method: 'POST', signal: AbortSignal.timeout(12000),
+      }));
+      window.location.assign(url);
     } catch (err) {
       setError((err instanceof Error && err.message) || 'Google sign-in failed');
     } finally {
@@ -78,7 +76,7 @@ function LoginForm() {
     <main className="auth-page">
       <header className="auth-header section-shell"><Brand /><div className="auth-header-actions"><ThemeToggle /><Link href="/" className="back-link"><ArrowLeft size={15} /> Back to home</Link></div></header>
       <div className="auth-shell section-shell">
-        <aside className="auth-story"><span className="eyebrow"><span className="live-dot" /> THE STUDIO IS YOURS</span><h1>Great content.<br /><span>Even greater</span><br /><em>possibilities.</em></h1><p>Find your strongest moments. Make your next three clips. Get back to doing what you love.</p>
+        <aside className="auth-story"><span className="eyebrow"><span className="live-dot" /> THE STUDIO IS YOURS</span><h1>Great content.<br /><span>Even greater</span><br /><em>possibilities.</em></h1><p>Find your strongest moments. Make your next clips. Get back to doing what you love.</p>
           <div className="auth-art" aria-hidden="true"><div className="auth-art-card"><span><Sparkles size={14} /> YOUR NEXT BIG MOMENT</span><strong>Just hit<br /><em>create.</em></strong><div className="auth-art-wave">{Array.from({ length: 24 }, (_, i) => <i key={i} style={{ height: `${20 + (i * 37) % 70}%` }} />)}</div></div><span className="auth-art-tag"><Check size={15} /> Made for creators</span></div>
         </aside>
         <section className="auth-card" aria-label="Account access">
